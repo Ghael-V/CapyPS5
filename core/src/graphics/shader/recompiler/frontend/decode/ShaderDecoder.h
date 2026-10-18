@@ -891,6 +891,9 @@ struct Program {
 	std::span<const uint32_t> code;
 	std::vector<Instruction>  instructions;
 	bool                     has_swap_pc = false;
+	// CapyPS5: a linked program whose leaf bodies the CFG lays out in execution order
+	// (debug.capy.function_table_calls); off keeps the native PC order of the single-call linker.
+	bool                     order_linked_calls = false;
 };
 
 // Code spans are trusted to contain complete instructions, valid branch targets, and 32-bit PCs.

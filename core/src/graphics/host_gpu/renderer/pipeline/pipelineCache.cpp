@@ -529,6 +529,10 @@ struct PipelineCache::ProgramCache {
 		options.early_dump  = options.dump_ir;
 		options.dump_label  = label;
 		options.input_info  = stage_input;
+		// `setprop debug.capy.function_table_calls 1`: link compute shaders that make several
+		// S_SWAPPC_B64 calls (helpers, function tables). Off: the single-call linker as before.
+		static Common::DebugFlags::CachedValue function_table_calls("debug.capy.function_table_calls", 0);
+		options.function_table_calls = function_table_calls.Get() != 0;
 
 		if constexpr (std::is_same_v<InputInfo, ShaderVertexInputInfo>) {
 			options.user_data_base = 8;
@@ -551,7 +555,7 @@ struct PipelineCache::ProgramCache {
 		auto* current = entry == programs.end() ? &source : entry->second.call_source.get();
 		ShaderRecompiler::TranslateResult translated;
 		if (current != nullptr) {
-			if (current->call) {
+			if (!current->calls.empty()) {
 				if (entry == programs.end()) ShaderRecompiler::RefreshShaderSource(*current, runtime);
 				translated = ShaderRecompiler::TranslateProgram(current->linked->decoded, options);
 				translated.program.source_reads = current->reads;
@@ -563,7 +567,7 @@ struct PipelineCache::ProgramCache {
 		}
 		const bool created = entry == programs.end();
 		if (created) {
-			auto retained = source.call ? std::make_unique<ShaderRecompiler::ShaderSource>(std::move(source)) : nullptr;
+			auto retained = !source.calls.empty() ? std::make_unique<ShaderRecompiler::ShaderSource>(std::move(source)) : nullptr;
 			{
 				std::unique_lock lock(programs_mutex);
 				entry = programs.try_emplace(lookup_key,
