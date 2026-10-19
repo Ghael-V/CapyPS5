@@ -67,6 +67,7 @@ struct ShaderSource {
 	Decoder::Program decoded;
 	IR::ResourcePlan call_targets;
 	std::vector<Call> calls;
+	uint32_t unsupported_call_pc = UINT32_MAX;
 	bool function_table_calls = false; // CompileOptions::function_table_calls at preparation
 	std::optional<Linked> linked;
 	uint64_t revision = 0;
