@@ -494,13 +494,14 @@ Decoder::Program DecodeFusedProgram(std::span<const uint32_t> front, std::span<c
 // The wave size the call linker checks scalar writes with. CapyPS5: 0, the conservative check of
 // the single-call linker, unless debug.capy.function_table_calls enables the multi-call linker.
 uint32_t CallWriteWave(const ShaderSource& source) {
-	return source.function_table_calls ? 64u : 0u;
+	return source.function_table_calls ? source.wave_size : 0u;
 }
 
 void PrepareCallTargets(ShaderSource& source, const CompileOptions& options) {
 	using namespace IR;
 	EXIT_NOT_IMPLEMENTED(options.stage != ShaderType::Compute);
 	source.function_table_calls = options.function_table_calls;
+	source.wave_size = options.wave_size;
 	for (uint32_t i = 0; i < source.decoded.instructions.size(); ++i) {
 		if (source.decoded.instructions[i].opcode != Decoder::Opcode::S_SWAPPC_B64) continue;
 		source.calls.push_back({.instruction = i});
