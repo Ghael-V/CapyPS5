@@ -9,6 +9,7 @@
 #include "common/stringUtils.h"
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 
+#include <optional>
 #include <vector>
 
 namespace Libs::Graphics::ShaderRecompiler::CFG {
@@ -122,9 +123,11 @@ bool MayWriteScalarRegister(const Decoder::Instruction& inst, uint32_t code);
 // Exact destination widths (CapyPS5: wave_size 0 selects the conservative check above, which the
 // single-call linker uses while debug.capy.function_table_calls is off).
 bool MayWriteScalarRegister(const Decoder::Instruction& inst, uint32_t code, uint32_t wave_size);
-uint32_t FindScalarDefinition(const Decoder::Program& program, const Graph& graph,
-                              uint32_t before, uint32_t code, uint32_t wave_size,
-                              std::vector<uint32_t>& crossed_calls);
+// Returns the one instruction defining `code` that reaches `before` (UINT32_MAX: the entry value),
+// or nullopt if several do.
+std::optional<uint32_t> FindScalarDefinition(const Decoder::Program& program, const Graph& graph,
+                                             uint32_t before, uint32_t code, uint32_t wave_size,
+                                             std::vector<uint32_t>& crossed_calls);
 // Returns structured control flow or failure diagnostics without changing the native graph.
 // On failure, failure_block is an original block ID or UINT32_MAX.
 Graph       Structurize(const Graph& graph);
