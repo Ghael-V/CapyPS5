@@ -4,6 +4,7 @@
 
 #include "common/assert.h"
 #include "graphics/guest_gpu/gpu_defs.h"
+#include "graphics/shader/recompiler/HostFeatures.h"
 #include "graphics/shader/recompiler/backend/spirv/SpirvEmitter.h"
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
@@ -84,6 +85,13 @@ uint32_t DescriptorElementPointer(EmitterState& state, uint32_t result_ptr_type,
 }
 
 const ImageDimensionInfo& ImageDimensionInfoFor(ImageDimension dimension) {
+	if (!g_host_features.one_dimensional_as_2d) {
+		for (const auto& info: HostOneDimensionalImages) {
+			if (info.dimension == dimension) {
+				return info;
+			}
+		}
+	}
 	for (const auto& info: ImageDimensions) {
 		if (info.dimension == dimension) {
 			return info;
@@ -140,7 +148,9 @@ uint32_t ImageType(EmitterState& state, const IR::ImageResource& image) {
 }
 
 uint32_t ImageViewSizeType(EmitterState& state, ImageDimension dimension) {
-	switch (ImageDimensionInfoFor(dimension).coordinate_components) {
+	// A host 2D image holding a 1D image also reports its height.
+	const auto& info = ImageDimensionInfoFor(dimension);
+	switch (info.coordinate_components + (info.one_dimensional ? 1u : 0u)) {
 		case 1u: return TypeU32(state);
 		case 2u: return TypeU32Vector(state, 2);
 		case 3u: return TypeU32Vector(state, 3);

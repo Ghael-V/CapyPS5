@@ -367,8 +367,7 @@ void DefineDescriptors(EmitterState& state) {
 				                             spv::StorageClassUniformConstant);
 				definition.pointer_type = TypePointer(
 				    state, spv::StorageClassUniformConstant, definition.type);
-				if (image.dimension == ImageDimension::Dim1D ||
-				    image.dimension == ImageDimension::Dim1DArray) {
+				if (ImageDimensionInfoFor(image.dimension).spirv_dimension == spv::Dim1D) {
 					state.builder.RequireCapability(image.resource_class ==
 					                                        IR::ImageResourceClass::Sampled
 					                                    ? spv::CapabilitySampled1D

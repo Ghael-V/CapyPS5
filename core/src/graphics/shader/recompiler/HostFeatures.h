@@ -41,6 +41,11 @@ struct HostFeatures {
 	// depth. The stock Adreno driver's low-resolution Z otherwise rejected later fragments of such
 	// draws in whole 8x8 blocks (God of War Ragnarok's dithered foliage left 8x8 holes in the depth).
 	bool kill_exports_depth = false;
+	// 1D textures and color targets are host 2D images one texel high (as in KytyPS5 e6cc1ce), so
+	// a 1D T# can view a 2D surface at its address (a depth target sampled as 1D); shaders declare
+	// those images 2D and read their first row. `debug.capy.host_1d_as_2d 0` (read at device
+	// creation) keeps host 1D images and views.
+	bool one_dimensional_as_2d = true;
 };
 
 inline HostFeatures g_host_features;

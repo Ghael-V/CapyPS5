@@ -603,6 +603,9 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	                       std::lround(graphics.physical_device_properties.limits.timestampPeriod * 1000.0f))
 	                 : 0u;
 	LOGF("Vulkan shader device clock: %s\n", device_clock ? "true" : "false");
+	// Read once here: shaders and texture views must agree on how 1D images are hosted.
+	static Common::DebugFlags::CachedValue host_1d_as_2d("debug.capy.host_1d_as_2d", 1);
+	ShaderRecompiler::g_host_features.one_dimensional_as_2d = host_1d_as_2d.Get() != 0;
 
 	auto features12 = WindowContext::RequiredVulkan12Features();
 	features12.shaderSharedInt64Atomics = supported_features12.shaderSharedInt64Atomics;

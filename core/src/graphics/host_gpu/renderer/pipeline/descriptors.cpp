@@ -34,6 +34,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/shader/recompiler/HostFeatures.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/shader.h"
@@ -102,9 +103,15 @@ static Prospero::ImageType TextureType(const ShaderTextureResource& descriptor) 
 	return type == Prospero::ImageType::kCube ? Prospero::ImageType::kColor2DArray : type;
 }
 
+// 1D textures are 2D images one texel high (HostFeatures::one_dimensional_as_2d), so they share
+// 2D surfaces at their address.
 static Prospero::ImageType TextureBaseType(Prospero::ImageType type) {
+	const bool host_1d = !ShaderRecompiler::g_host_features.one_dimensional_as_2d;
 	switch (type) {
-		case Prospero::ImageType::kColor1DArray: return Prospero::ImageType::kColor1D;
+		case Prospero::ImageType::kColor1D:
+			return host_1d ? Prospero::ImageType::kColor1D : Prospero::ImageType::kColor2D;
+		case Prospero::ImageType::kColor1DArray:
+			return host_1d ? Prospero::ImageType::kColor1D : Prospero::ImageType::kColor2D;
 		case Prospero::ImageType::kColor2DArray:
 		case Prospero::ImageType::kColor2DMsaa:
 		case Prospero::ImageType::kColor2DMsaaArray: return Prospero::ImageType::kColor2D;
@@ -418,9 +425,11 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 	    storage || resource.conversion_format != Prospero::BufferFormat::kInvalid
 	        ? vk::ComponentMapping {}
 	        : TextureGetComponentMapping(descriptor.DstSelXYZW(), surface_format.host_to_storage);
+	// The shader declares a 1D image 2D when it is a host 2D image (HostFeatures::one_dimensional_as_2d).
+	const bool host_1d = !ShaderRecompiler::g_host_features.one_dimensional_as_2d;
 	switch (resource.dimension) {
 		case ShaderRecompiler::Decoder::ImageDimension::Dim1D:
-			view.type       = vk::ImageViewType::e1D;
+			view.type       = host_1d ? vk::ImageViewType::e1D : vk::ImageViewType::e2D;
 			view.base_layer = descriptor.BaseArray5();
 			if (view.base_layer >= image_layers) {
 				EXIT("texture base layer is out of bounds\n");
@@ -428,7 +437,7 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 			view.layer_count = 1;
 			break;
 		case ShaderRecompiler::Decoder::ImageDimension::Dim1DArray:
-			view.type       = vk::ImageViewType::e1DArray;
+			view.type       = host_1d ? vk::ImageViewType::e1DArray : vk::ImageViewType::e2DArray;
 			view.base_layer = descriptor.BaseArray5();
 			if (view.base_layer >= image_layers) {
 				EXIT("texture array base layer is out of bounds\n");
@@ -633,8 +642,8 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 	}
 	auto          view_base    = static_cast<uint32_t>(base_level);
 	auto pixel_format = surface_format.vk_format;
-	// Vulkan guarantees depth formats only for 2D images (Adreno rejects 1D depth), so 1D and 3D
-	// textures sampled with a compare keep their color format.
+	// Vulkan guarantees depth formats only for 2D images (Adreno rejects 1D depth), so 3D textures
+	// (and 1D textures hosted as 1D images) sampled with a compare keep their color format.
 	if (resource.depth_compare && TextureBaseType(type) == Prospero::ImageType::kColor2D) {
 		if (const auto* depth_format = FindGuestDepthFormatPolicy(format)) {
 			pixel_format = depth_format->depth_attachment_format;

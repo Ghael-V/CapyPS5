@@ -152,29 +152,47 @@ uint32_t CubeLayer(EmitterState& state, uint32_t value) {
 	return result;
 }
 
+// `row` (nonzero) is the host y of a 1D image held in a 2D image, inserted after x.
 uint32_t CoordF32(ValueEmitContext& ctx, const IR::MemoryInfo& mem, const IR::Inst& address,
-                  uint32_t first, uint32_t components, bool cube = false) {
-	auto x = AddressF32(ctx, mem, address, first);
-	if (components == 1u) return x;
-	auto y = mem.image_address_components > first + 1u ? AddressF32(ctx, mem, address, first + 1u)
-	                                                   : ZeroF32(ctx.state);
+                  uint32_t first, uint32_t components, bool cube = false, uint32_t row = 0) {
+	auto&    state = ctx.state;
+	uint32_t values[4] {AddressF32(ctx, mem, address, first)};
+	uint32_t count = 1;
+	if (row != 0u) values[count++] = row;
+	for (uint32_t index = 1; index < components; index++) {
+		values[count++] = mem.image_address_components > first + index
+		                      ? AddressF32(ctx, mem, address, first + index)
+		                      : ZeroF32(state);
+	}
+	if (count == 1u) return values[0];
 	if (cube) {
-		x = CubeAxis(ctx.state, x);
-		y = CubeAxis(ctx.state, y);
+		values[0] = CubeAxis(state, values[0]);
+		values[1] = CubeAxis(state, values[1]);
+		if (count == 3u) values[2] = CubeLayer(state, values[2]);
 	}
-	const auto result = ctx.state.builder.AllocateId();
-	if (components == 3u) {
-		auto z = mem.image_address_components > first + 2u
-		             ? AddressF32(ctx, mem, address, first + 2u)
-		             : ZeroF32(ctx.state);
-		if (cube) z = CubeLayer(ctx.state, z);
-		ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(ctx.state, 3),
-		                              result, x, y, z);
-	} else {
-		ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(ctx.state, 2),
-		                              result, x, y);
-	}
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(state, count), result,
+	                          std::span(values).first(count));
 	return result;
+}
+
+// The host row a sample (gather) of a 1D image reads: the centre (bottom edge) of row 0 of the
+// bound view, in normalized coordinates; 0 for other images. The view is one texel high unless
+// the 1D T# aliases a taller 2D surface (a depth target sampled as 1D), whose first row the guest
+// reads. The bottom edge keeps a gather's footprint at rows 0 and 1 despite rounding.
+uint32_t RowCoord(EmitterState& state, uint32_t resource, uint32_t mip, uint32_t array_index,
+                  bool gather) {
+	const auto dimension = state.program.info.images.at(resource).dimension;
+	if (!ImageDimensionInfoFor(dimension).one_dimensional) return 0u;
+	state.builder.RequireCapability(spv::CapabilityImageQuery);
+	const auto size = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpImageQuerySizeLod, ImageViewSizeType(state, dimension), size,
+	                          LoadImageDescriptor(state, resource, mip, array_index),
+	                          ConstantU32(state, 0));
+	const auto height = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), height, size, 1u);
+	return Binary(state, spv::OpFDiv, TypeF32(state), ConstantF32Value(state, gather ? 1.0f : 0.5f),
+	              Unary(state, spv::OpConvertUToF, TypeF32(state), height));
 }
 
 // Whether image resource `resource` is downscaled, from the specialization mask.
@@ -215,22 +233,26 @@ uint32_t UnscaleImageSize(EmitterState& state, uint32_t resource, uint32_t size)
 
 uint32_t CoordU32(ValueEmitContext& ctx, const IR::MemoryInfo& mem, const IR::Inst& address,
                   ImageDimension dimension) {
-	const auto components = ImageDimensionInfoFor(dimension).coordinate_components;
-	const auto x = ScaleTexelCoord(ctx.state, mem.resource, AddressU32(ctx, mem, address, 0));
-	if (components == 1u) return x;
-	const auto y      = mem.image_address_components > 1u
-	                        ? ScaleTexelCoord(ctx.state, mem.resource, AddressU32(ctx, mem, address, 1))
-	                        : ConstantU32(ctx.state, 0);
-	const auto result = ctx.state.builder.AllocateId();
-	if (components == 3u) {
-		const auto z = mem.image_address_components > 2u ? AddressU32(ctx, mem, address, 2)
-		                                                 : ConstantU32(ctx.state, 0);
-		ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(ctx.state, 3),
-		                              result, x, y, z);
-	} else {
-		ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(ctx.state, 2),
-		                              result, x, y);
+	const auto& info = ImageDimensionInfoFor(dimension);
+	uint32_t    values[3] {ScaleTexelCoord(ctx.state, mem.resource, AddressU32(ctx, mem, address, 0))};
+	uint32_t    count = 1;
+	// A 1D image's host row.
+	if (info.one_dimensional) values[count++] = ConstantU32(ctx.state, 0);
+	for (uint32_t index = 1; index < info.coordinate_components; index++) {
+		if (mem.image_address_components <= index) {
+			values[count++] = ConstantU32(ctx.state, 0);
+			continue;
+		}
+		const auto value = AddressU32(ctx, mem, address, index);
+		// Only spatial coordinates scale; array layers and volume slices do not.
+		values[count++] = index < std::min(info.spatial_components, 2u)
+		                      ? ScaleTexelCoord(ctx.state, mem.resource, value)
+		                      : value;
 	}
+	if (count == 1u) return values[0];
+	const auto result = ctx.state.builder.AllocateId();
+	ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(ctx.state, count),
+	                              result, std::span(values).first(count));
 	return result;
 }
 
@@ -348,14 +370,16 @@ uint32_t QueryDimensions(ValueEmitContext& ctx, const IR::MemoryInfo& mem,
 	const auto components = info.coordinate_components;
 	uint32_t   result[4]  = {ConstantU32(ctx.state, 0), ConstantU32(ctx.state, 0),
 	                         ConstantU32(ctx.state, 0), ConstantU32(ctx.state, 0)};
-	if (components == 1u) {
+	if (components == 1u && !info.one_dimensional) {
 		result[0] = UnscaleImageSize(ctx.state, mem.resource, size);
 	} else {
 		for (uint32_t index = 0; index < components; index++) {
+			// Skip the host height of a 1D image.
+			const auto component = info.one_dimensional && index != 0u ? index + 1u : index;
 			result[index] = ctx.state.builder.AllocateId();
 			ctx.state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(ctx.state),
-			                              result[index], size, index);
-			if (index < 2u) {
+			                              result[index], size, component);
+			if (index < std::min(info.spatial_components, 2u)) {
 				result[index] = UnscaleImageSize(ctx.state, mem.resource, result[index]);
 			}
 		}
@@ -373,7 +397,10 @@ uint32_t QueryDimensions(ValueEmitContext& ctx, const IR::MemoryInfo& mem,
 
 uint32_t PackedOffset(ValueEmitContext& ctx, const IR::MemoryInfo& mem, const IR::Inst& address,
                       const ImageSampleLayout& layout, ImageDimension dimension) {
-	const auto components = ImageDimensionInfoFor(dimension).spatial_components;
+	const auto& info     = ImageDimensionInfoFor(dimension);
+	const auto  spatial  = info.spatial_components;
+	// A 1D image's host row (component 1) takes no offset.
+	const auto components = spatial + (info.one_dimensional ? 1u : 0u);
 	const auto zero       = ConstantI32(ctx.state, 0);
 	if (layout.offset == NoImageComponent || mem.image_address_components <= layout.offset) {
 		if (components == 1u) return zero;
@@ -390,7 +417,7 @@ uint32_t PackedOffset(ValueEmitContext& ctx, const IR::MemoryInfo& mem, const IR
 	const auto packed    = Unary(ctx.state, spv::OpBitcast, TypeI32(ctx.state),
 	                             AddressU32(ctx, mem, address, layout.offset));
 	uint32_t   values[3] = {zero, zero, zero};
-	for (uint32_t index = 0; index < components; index++) {
+	for (uint32_t index = 0; index < spatial; index++) {
 		values[index] = ctx.state.builder.AllocateId();
 		ctx.state.builder.AddFunction(spv::OpBitFieldSExtract, TypeI32(ctx.state), values[index],
 		                              packed, ConstantU32(ctx.state, index * 8u),
@@ -409,7 +436,8 @@ uint32_t PackedOffset(ValueEmitContext& ctx, const IR::MemoryInfo& mem, const IR
 }
 
 uint32_t HorizontalOffsets(EmitterState& state, ImageDimension dimension) {
-	const auto components   = ImageDimensionInfoFor(dimension).spatial_components;
+	const auto& info        = ImageDimensionInfoFor(dimension);
+	const auto  components  = info.spatial_components + (info.one_dimensional ? 1u : 0u);
 	const auto count        = ConstantU32(state, 4);
 	const auto element_type = components == 1u ? TypeI32(state) : TypeI32Vector(state, 2);
 	const auto array_type   = state.builder.Type(spv::OpTypeArray, element_type, count);
@@ -1072,10 +1100,12 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 		const auto sampled = MakeSampledImage(state, mem.resource,
 		                                     LoadSamplerDescriptor(state, mem.sampler));
 		const auto lod       = state.builder.AllocateId();
+		// Only the derivatives matter: a constant host row adds none.
+		const auto& dimension_info = ImageDimensionInfoFor(dimension);
 		state.builder.AddFunction(
 		    spv::OpImageQueryLod, TypeF32Vector(state, 2), lod, sampled,
-		    CoordF32(ctx, mem, *address, 0, ImageDimensionInfoFor(dimension).spatial_components,
-		             image.cube));
+		    CoordF32(ctx, mem, *address, 0, dimension_info.spatial_components, image.cube,
+		             dimension_info.one_dimensional ? ZeroF32(state) : 0u));
 		uint32_t values[4] = {ConstantU32(state, 0), ConstantU32(state, 0), ConstantU32(state, 0),
 		                      ConstantU32(state, 0)};
 		for (uint32_t index = 0; index < 2u; index++) {
@@ -1170,7 +1200,8 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 			return;
 		}
 		if (op == IR::ValueOpcode::ImageGatherRaw) {
-			if (dimension == ImageDimension::Dim1D) {
+			// Host 1D images (`debug.capy.host_1d_as_2d 0`) have no native gather.
+			if (dimension == ImageDimension::Dim1D && !dimension_info.one_dimensional) {
 				if (image.indirect_root == mem.resource || dref ||
 				    !HasFlag(mem, Decoder::ImageSampleFlagLevelZero) ||
 				    HasFlag(mem, Decoder::ImageSampleFlagOffset) ||
@@ -1185,7 +1216,7 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 				                              numeric_class, false, mem, true));
 				return;
 			}
-			if (dimension == ImageDimension::Dim1DArray) {
+			if (dimension == ImageDimension::Dim1DArray && !dimension_info.one_dimensional) {
 				ctx.Fail(inst, "has an unsupported 1D-array gather");
 				return;
 			}
@@ -1228,9 +1259,14 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 				const auto& candidate = state.program.info.images[resource];
 				const auto sampler = samplers[candidate.numeric_class != Prospero::TextureNumericClass::Float];
 				const auto dimension = candidate.dimension;
-				const auto coord = CoordF32(
-				    ctx, mem, *address, layout.coord,
-				    ImageDimensionInfoFor(dimension).coordinate_components, candidate.cube);
+				const auto& candidate_info = ImageDimensionInfoFor(dimension);
+				// A 1D image's host row depends on the bound view, so each mip view has its own.
+				const auto Coord = [&](uint32_t mip) {
+					return CoordF32(ctx, mem, *address, layout.coord,
+					                candidate_info.coordinate_components, candidate.cube,
+					                RowCoord(state, resource, mip, array_index, true));
+				};
+				const auto shared_coord = candidate_info.one_dimensional ? 0u : Coord(0u);
 				uint32_t operand_mask = 0;
 				uint32_t offset = 0;
 				if (HasFlag(mem, Decoder::ImageSampleFlagGatherHorizontal)) {
@@ -1241,6 +1277,7 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 					offset = PackedOffset(ctx, mem, *address, layout, dimension);
 				}
 				const auto EmitMip = [&](uint32_t mip) {
+					const auto coord = candidate_info.one_dimensional ? Coord(mip) : shared_coord;
 					const auto sampled = MakeSampledImage(state, resource, sampler.id, mip, array_index,
 					                                      sampler.dynamic);
 					const auto sample = state.builder.AllocateId();
@@ -1251,11 +1288,22 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 					    std::span(operands).first(operand_mask != 0u ? 2u : 0u));
 					return sample;
 				};
-				return candidate.mip_mode == IR::ImageMipMode::Dynamic && candidate.mip_count > 1u
-				           ? EmitIndexSwitch(
-				                 state, GatherMip(ctx, inst, mem, *address, layout, candidate.mip_count),
-				                 candidate.mip_count, result_type, EmitMip)
-				           : EmitMip(0u);
+				const auto gathered =
+				    candidate.mip_mode == IR::ImageMipMode::Dynamic && candidate.mip_count > 1u
+				        ? EmitIndexSwitch(
+				              state, GatherMip(ctx, inst, mem, *address, layout, candidate.mip_count),
+				              candidate.mip_count, result_type, EmitMip)
+				        : EmitMip(0u);
+				// Adapted from KytyPS5 23ed47e: host row 0 holds a 1D image's texels in w and z; x and
+				// y read row 1, past the image. Horizontal gathers read row 0 in every component.
+				if (!candidate_info.one_dimensional ||
+				    HasFlag(mem, Decoder::ImageSampleFlagGatherHorizontal)) {
+					return gathered;
+				}
+				const auto result = state.builder.AllocateId();
+				state.builder.AddFunction(spv::OpVectorShuffle, result_type, result, gathered,
+				                          gathered, 3u, 2u, 2u, 3u);
+				return result;
 			};
 			ctx.Define(inst, EmitImageResult(ctx, inst, EmitGather));
 			return;
@@ -1294,9 +1342,13 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 		std::array<uint32_t, 4> operands {};
 		size_t operand_count = 0;
 		if (HasFlag(mem, Decoder::ImageSampleFlagDerivative)) {
+			// A 1D image's host row does not vary.
+			const auto row = dimension_info.one_dimensional ? ZeroF32(state) : 0u;
 			operands[0] = spv::ImageOperandsGradMask;
-			operands[1] = CoordF32(ctx, mem, *address, layout.grad_x, dimension_info.spatial_components);
-			operands[2] = CoordF32(ctx, mem, *address, layout.grad_y, dimension_info.spatial_components);
+			operands[1] = CoordF32(ctx, mem, *address, layout.grad_x, dimension_info.spatial_components,
+			                       false, row);
+			operands[2] = CoordF32(ctx, mem, *address, layout.grad_y, dimension_info.spatial_components,
+			                       false, row);
 			operand_count = 3;
 		} else if (explicit_lod) {
 			auto lod = ZeroF32(state);
@@ -1345,7 +1397,7 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 			const auto coord =
 			    CoordF32(ctx, mem, *address, layout.coord,
 			             ImageDimensionInfoFor(candidate.dimension).coordinate_components,
-			             candidate.cube);
+			             candidate.cube, RowCoord(state, resource, 0u, array_index, false));
 			const auto sampled = MakeSampledImage(state, resource, sampler.id, 0u, array_index,
 			                                      sampler.dynamic);
 			const auto sample = state.builder.AllocateId();
