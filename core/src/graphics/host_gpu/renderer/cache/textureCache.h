@@ -110,10 +110,14 @@ public:
 	[[nodiscard]] bool IsMeta(uint64_t address);
 	[[nodiscard]] bool HasImagesInRegion(uint64_t address, uint64_t size);
 	[[nodiscard]] bool IsMetaCleared(uint64_t address, uint32_t slice);
-	[[nodiscard]] bool ClearMeta(uint64_t address);
+	[[nodiscard]] bool ClearMeta(uint64_t address, uint32_t slice_mask = UINT32_MAX);
 	// Size of the HTile range registered at the address while its depth image still owns it;
 	// 0 when no live image does.
 	[[nodiscard]] uint64_t MetaRangeSize(uint64_t address);
+	// The slices that a write of `size` bytes from the start of a live HTile range covers: all of
+	// them for the recorded range, the first ones for a whole number of layers of its depth image,
+	// none for any other size.
+	[[nodiscard]] uint32_t MetaWrittenSlices(uint64_t address, uint64_t size);
 	[[nodiscard]] bool TouchMeta(uint64_t address, uint32_t slice, bool is_clear);
 	// Forgets the clear state kept for evicted depth images whose HTile the range overlaps.
 	void DropEvictedClears(uint64_t address, uint64_t size);

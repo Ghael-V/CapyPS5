@@ -3895,13 +3895,35 @@ uint64_t TextureCache::MetaRangeSize(uint64_t address) {
 	return owner->info.metadata.range.size;
 }
 
-bool TextureCache::ClearMeta(uint64_t address) {
+uint32_t TextureCache::MetaWrittenSlices(uint64_t address, uint64_t size) {
+	const auto range = MetaRangeSize(address);
+	if (range == 0 || size == 0) {
+		return 0;
+	}
+	if (size == range) {
+		return UINT32_MAX;
+	}
+	std::scoped_lock lock {m_lock};
+	const auto       found = m_surface_metas.find(address);
+	const auto*      owner =
+	    found != m_surface_metas.end() ? m_slot_images.try_get(found->second.owner) : nullptr;
+	TileSizeAlign layer {};
+	if (owner == nullptr || owner->info.metadata.gfx7_htile != 0 ||
+	    !TileGetHtileSize(owner->info.extent.width, owner->info.extent.height, layer) ||
+	    size % layer.size != 0 || size / layer.size > owner->info.resources.layers) {
+		return 0;
+	}
+	const auto layers = size / layer.size;
+	return layers >= 32 ? UINT32_MAX : (1u << layers) - 1u;
+}
+
+bool TextureCache::ClearMeta(uint64_t address, uint32_t slice_mask) {
 	std::scoped_lock lock {m_lock};
 	const auto       found = m_surface_metas.find(address);
 	if (found == m_surface_metas.end()) {
 		return false;
 	}
-	found->second.clear_mask = UINT32_MAX;
+	found->second.clear_mask |= slice_mask;
 	return true;
 }
 

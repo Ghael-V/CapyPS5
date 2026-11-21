@@ -96,7 +96,7 @@ bool RenderExecutor::TryConsumeComputeMetaClear(const ShaderComputeInputInfo& in
 	}
 
 	// Games reuse the memory of HTile ranges for other data, and a cached depth image can outlive
-	// that reuse. Only a write of exactly the live HTile range is a metadata clear; consuming any
+	// that reuse. Only a write of the live HTile range or of whole layers of it is a metadata clear; consuming any
 	// other drops the dispatch's real writes (a work queue that is then never reset hangs the
 	// GPU, a larger buffer is never filled). PS4 HTile sizes are our own estimate of the base
 	// console's layout, so PS4 clears keep the old rule by default.
@@ -108,24 +108,25 @@ bool RenderExecutor::TryConsumeComputeMetaClear(const ShaderComputeInputInfo& in
 	    exact_mode >= 2 ||
 	    (exact_mode == 1 && ShaderRecompiler::Decoder::GetGuestIsa() !=
 	                            ShaderRecompiler::Decoder::GuestIsa::Gfx7);
+	// The dispatch is skipped only when every range it writes is a clear; otherwise it also runs.
+	bool cleared       = false;
+	bool only_metadata = true;
 	for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
 		const auto& resource = program.info.buffers[i];
 		if (resource.written) {
 			const auto descriptor =
 			    DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
 			const auto base = descriptor.Base48();
-			if (exact) {
-				const auto meta_size = cache.MetaRangeSize(base);
-				if (meta_size == 0 || descriptor.GetSize() != meta_size) {
-					continue;
-				}
-			}
-			if (cache.ClearMeta(base)) {
-				return true;
+			// A real clear can also write other layers than the last bound view recorded.
+			const auto slices = exact ? cache.MetaWrittenSlices(base, descriptor.GetSize()) : UINT32_MAX;
+			if (slices != 0 && cache.ClearMeta(base, slices)) {
+				cleared = true;
+			} else {
+				only_metadata = false;
 			}
 		}
 	}
-	return false;
+	return cleared && only_metadata;
 }
 
 bool ResolveComputeBufferFill(const ShaderComputeInputInfo& input, uint32_t group_x,

@@ -117,6 +117,7 @@ bool TileGetBlockXor(const TileBlockLayout& layout, uint32_t block_x, uint32_t b
 bool TileGetBlockXor(const TileBlockLayout& layout, uint32_t block_x, uint32_t block_y,
                      uint32_t block_z, uint32_t& byte_offset);
 
+bool     TileGetHtileSize(uint32_t width, uint32_t height, TileSizeAlign& htile_size);
 bool     TileGetDepthSize(uint32_t width, uint32_t height, uint32_t pitch,
                           Prospero::DepthFormat z_format, Prospero::StencilFormat stencil_format,
                           bool htile, TileSizeAlign& stencil_size, TileSizeAlign& htile_size,
