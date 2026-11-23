@@ -154,6 +154,11 @@ private:
 		Buffer* buffer;
 		size_t  end;
 	};
+	// Stages `copies` (srcOffset relative to the staged data, total_size bytes) and records their
+	// copies into the uploads' buffers behind one barrier pair. Calls larger than the staging ring
+	// go through it in batches of at most its size.
+	void RecordUploads(std::span<const BufferUpload> uploads, std::span<vk::BufferCopy> copies,
+	                   uint64_t total_size);
 	struct UploadBatch {
 		std::vector<vk::BufferCopy> copies;
 		std::vector<BufferUpload>   uploads;

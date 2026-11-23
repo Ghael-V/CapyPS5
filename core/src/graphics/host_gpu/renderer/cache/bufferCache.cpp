@@ -691,6 +691,12 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 	    },
 	    [&]() noexcept {
 		    if (!m_upload_batch || is_written || is_texel_buffer) {
+			    if (const auto ring = m_staging_buffer.Size(); ring != 0 && total_size > ring) {
+				    // Larger than the staging ring: staged and copied in ring-sized batches.
+				    const BufferUpload upload {&buffer, copies.size()};
+				    RecordUploads({&upload, 1}, copies, total_size);
+				    return;
+			    }
 			    source = UploadCopies(buffer, copies, total_size);
 			    return;
 		    }
@@ -1201,11 +1207,50 @@ void BufferCache::EndUploadBatch() {
 	if (!batch || batch->copies.empty()) {
 		return;
 	}
-	auto&       copies     = batch->copies;
-	const auto  total_size = batch->total_size;
-	const auto  read_all   = [&](uint8_t* mapped, uint64_t base_offset) {
+	RecordUploads(batch->uploads, batch->copies, batch->total_size);
+}
+
+void BufferCache::RecordUploads(std::span<const BufferUpload> uploads,
+                                std::span<vk::BufferCopy> copies, uint64_t total_size) {
+	if (copies.empty()) {
+		return;
+	}
+	// Ported from KytyPS5 PR #2629: a call larger than the staging ring would otherwise need a
+	// one-time host buffer of its whole size, which can fail to allocate. Each batch maps, fills
+	// and records its copies before the next maps, so a batch that wraps onto bytes of the
+	// current tick waits for the copies recorded before it.
+	if (const auto ring = m_staging_buffer.Size(); ring != 0 && total_size > ring) {
+		std::vector<BufferUpload>   batch_uploads;
+		std::vector<vk::BufferCopy> batch_copies;
+		uint64_t                    batch_size = 0;
+		size_t                      first      = 0;
+		for (const auto& upload: uploads) {
+			for (const auto& copy: copies.subspan(first, upload.end - first)) {
+				for (uint64_t done = 0; done < copy.size;) {
+					const auto piece = std::min(copy.size - done, ring - batch_size);
+					if (batch_uploads.empty() || batch_uploads.back().buffer != upload.buffer) {
+						batch_uploads.push_back({upload.buffer, 0});
+					}
+					batch_copies.emplace_back(batch_size, copy.dstOffset + done, piece);
+					batch_uploads.back().end = batch_copies.size();
+					batch_size += piece;
+					done += piece;
+					if (batch_size == ring) {
+						RecordUploads(batch_uploads, batch_copies, batch_size);
+						batch_uploads.clear();
+						batch_copies.clear();
+						batch_size = 0;
+					}
+				}
+			}
+			first = upload.end;
+		}
+		RecordUploads(batch_uploads, batch_copies, batch_size);
+		return;
+	}
+	const auto read_all = [&](uint8_t* mapped, uint64_t base_offset) {
 		size_t first = 0;
-		for (const auto& upload: batch->uploads) {
+		for (const auto& upload: uploads) {
 			for (size_t i = first; i < upload.end; i++) {
 				auto&      copy    = copies[i];
 				const auto address = upload.buffer->CpuAddress() + copy.dstOffset;
@@ -1242,7 +1287,7 @@ void BufferCache::EndUploadBatch() {
 	                       vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
 	                       1, &before, 0, nullptr, 0, nullptr);
 	size_t first = 0;
-	for (const auto& upload: batch->uploads) {
+	for (const auto& upload: uploads) {
 		native.copyBuffer(source, upload.buffer->Handle(), static_cast<uint32_t>(upload.end - first),
 		                  copies.data() + first);
 		first = upload.end;
