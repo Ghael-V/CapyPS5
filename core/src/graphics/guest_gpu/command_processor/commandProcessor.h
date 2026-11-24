@@ -199,6 +199,9 @@ public:
 	// Makes a command-processor write to guest memory coherent with GPU-written data, as the
 	// upstream write fault on a GPU-owned page would: download first, then mark CPU-modified.
 	void PrepareGuestWrite(const void* dst, uint64_t size);
+	// PrepareGuestWrite, then stores an end-of-pipe label (to the backing store beside
+	// read-watched images, see the definition).
+	void WriteGuestLabel(void* dst, const void* value, uint64_t size);
 
 private:
 	template <typename T>

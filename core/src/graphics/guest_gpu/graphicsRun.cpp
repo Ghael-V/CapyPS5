@@ -662,6 +662,23 @@ void CommandProcessor::PrepareGuestWrite(const void* dst, uint64_t size) {
 	}
 }
 
+void CommandProcessor::WriteGuestLabel(void* dst, const void* value, uint64_t size) {
+	PrepareGuestWrite(dst, size);
+	// A label on a page a read-watched GPU-written image shares (`debug.capy.image_readback`) goes
+	// to the backing store, so the GPU thread does not fault and download the image for it. Only
+	// when no image covers the label's bytes and no cached buffer holds them: nothing then has to
+	// see the store. Other labels go through the guest mapping and its write fault as before.
+	const auto vaddr    = reinterpret_cast<uint64_t>(dst);
+	auto&      textures = m_renderer.GetTextureCache();
+	auto&      buffers  = m_renderer.GetBufferCache();
+	if (textures.IsRegionGpuModified(vaddr, size) && !textures.HasImagesInRegion(vaddr, size) &&
+	    !buffers.HasGpuDirtyBytes(vaddr, size) && !buffers.IsRegionRegistered(vaddr, size) &&
+	    Libs::LibKernel::Memory::TryWriteBacking(vaddr, value, size)) {
+		return;
+	}
+	std::memcpy(dst, value, size);
+}
+
 void CommandProcessor::WriteData(uint32_t* dst, const uint32_t* src, uint32_t dw_num,
                                  uint32_t write_control) {
 	const uint32_t dst_sel = ((write_control >> 30u) & 0x1u) | ((write_control >> 7u) & 0x1eu);
@@ -2232,8 +2249,7 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 		auto* dst  = static_cast<uint32_t*>(dst_gpu_addr);
 		auto  data = static_cast<uint32_t>(value);
 		if (dst != nullptr) {
-			PrepareGuestWrite(dst, sizeof(*dst));
-			std::memcpy(dst, &data, sizeof(data));
+			WriteGuestLabel(dst, &data, sizeof(data));
 		}
 
 		if (with_interrupt) {
@@ -2289,8 +2305,7 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 				auto write64 = [&](bool with_writeback) {
 					auto* dst = static_cast<uint64_t*>(dst_gpu_addr);
 					if (dst != nullptr) {
-						PrepareGuestWrite(dst, sizeof(*dst));
-			std::memcpy(dst, &value, sizeof(value));
+						WriteGuestLabel(dst, &value, sizeof(value));
 					}
 
 					if (with_interrupt) {
@@ -2396,8 +2411,7 @@ void CommandProcessor::WriteAtEndOfPipe(uint32_t cache_policy, uint32_t event_wr
 		}
 		auto* dst = static_cast<uint64_t*>(dst_gpu_addr);
 		if (dst != nullptr) {
-			PrepareGuestWrite(dst, sizeof(*dst));
-			std::memcpy(dst, &value, sizeof(value));
+			WriteGuestLabel(dst, &value, sizeof(value));
 		}
 		if (with_interrupt) {
 			if (cache_action != 0) {
