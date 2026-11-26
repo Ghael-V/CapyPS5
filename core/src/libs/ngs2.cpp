@@ -8,10 +8,12 @@
 #include "common/assert.h"
 #include "common/debugFlags.h"
 #include "common/logging/log.h"
+#include "common/singleton.h"
 #include "common/threads.h"
 #include "libs/ajm/atrac9_decoder.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/runtimeLinker.h"
 #include "cpu/cpuBackend.h"
 
 #include <algorithm>
@@ -921,6 +923,8 @@ struct Ngs2VoiceInternal {
 	uint32_t                            frame_cursor       = 0;
 	uint32_t                            frame_samples      = 0;
 	bool                                accepts_blocks     = true;
+	// Set when the last render of a playing sampler ran short of waveform data.
+	bool                                starved            = false;
 	// Set when a straddling frame continues into a block with samples, which silences the grain.
 	bool                                incomplete_frame   = false;
 	uint32_t                            waveform_type      = 0;
@@ -1037,6 +1041,7 @@ struct Ngs2VoiceInternal {
 		decoded_frame.clear();
 		vag_history.assign(channels, std::array<int32_t, 2> {});
 		accepts_blocks = true;
+		starved        = false;
 		if (deferred) {
 			return;
 		}
@@ -2894,6 +2899,7 @@ static void Ngs2RenderVoice(Ngs2VoiceInternal& voice, const std::vector<Ngs2Voic
 		if (voice.rack->type == Ngs2RackType::Sampler ||
 		    voice.rack->type == Ngs2RackType::CustomSampler) {
 			const bool short_read = Ngs2ConsumeSamples(voice, grain);
+			voice.starved         = short_read;
 			// A playing stream can have no source data but still have a filter tail, at any
 			// location. The front filters run before the rear ones, each in index order.
 			if (voice.has_samples ||
@@ -3355,6 +3361,18 @@ static void Ngs2PublishVoiceState(Ngs2VoiceInternal& voice) {
 	}
 	voice.state_flags  = static_cast<uint32_t>(voice.state);
 	voice.play_pending = false;
+	// A playing sampler whose open waveform list ran short also reports EMPTY (0x20): IN_USE,
+	// PLAYING and EMPTY on PS5; PS4 libraries report IN_USE and EMPTY only.
+	// CapyPS5: `debug.capy.ngs2_starved_empty 0` reports such a sampler as playing (3), as before.
+	static Common::DebugFlags::CachedValue starved_empty("debug.capy.ngs2_starved_empty", 1);
+	const bool sampler = voice.rack->type == Ngs2RackType::Sampler ||
+	                     voice.rack->type == Ngs2RackType::CustomSampler;
+	if (sampler && voice.state == Ngs2VoicePlayState::Playing && voice.starved &&
+	    voice.accepts_blocks && starved_empty.Get() != 0) {
+		static const bool ps4 =
+		    Common::Singleton<Loader::RuntimeLinker>::Instance()->MainProgramIsPs4();
+		voice.state_flags = ps4 ? 0x21u : 0x23u;
+	}
 }
 
 int KYTY_SYSV_ABI Ngs2SystemRender(uintptr_t system_handle, const Ngs2RenderBufferInfo* buffer_info,
