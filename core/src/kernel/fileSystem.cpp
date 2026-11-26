@@ -36,6 +36,11 @@
 #include <system_error>
 #include <vector>
 
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+#include <cerrno>
+#include <sys/time.h>
+#endif
+
 namespace Libs::LibKernel::FileSystem {
 
 // See ReadIntoGuest: OK, or the kernel error for its EFAULT / EIO. `buf` is the guest address; the
@@ -1424,21 +1429,80 @@ int KYTY_SYSV_ABI KernelRename(const char* from, const char* to) {
 	return OK;
 }
 
-// times points to two guest timevals (access, modification). Host timestamps are not tracked
-// for the guest, so only the existence of the file matters.
-int KYTY_SYSV_ABI KernelUtimes(const char* path, const void* /*times*/) {
+// times points to two guest timevals (access, modification), or is null for "now". The times are
+// stored on the host file, so a later stat reads them back.
+int KYTY_SYSV_ABI KernelUtimes(const char* path, const void* times_ptr) {
 	PRINT_NAME();
 
+	const auto* times = static_cast<const KernelTimeval*>(times_ptr);
+
+	// FreeBSD validates the microseconds before it resolves the path.
+	if (times != nullptr && (times[0].tv_usec < 0 || times[0].tv_usec >= 1000000 ||
+	                         times[1].tv_usec < 0 || times[1].tv_usec >= 1000000)) {
+		return KERNEL_ERROR_EINVAL;
+	}
 	if (path == nullptr) {
 		return KERNEL_ERROR_EFAULT;
 	}
-
-	auto real_path = g_mount_points->ResolvePath(std::string(path));
-	if (real_path.empty() || (!Common::IsArchivePath(real_path) &&
-	                          !Common::File::IsFileExisting(real_path) &&
-	                          !Common::File::IsDirectoryExisting(real_path))) {
+	if (path[0] == '\0') {
 		return KERNEL_ERROR_ENOENT;
 	}
+	size_t component_length = 0;
+	for (size_t i = 0; path[i] != '\0'; ++i) {
+		if (i >= 1023) {
+			return KERNEL_ERROR_ENAMETOOLONG;
+		}
+		if (path[i] == '/' || path[i] == '\\') {
+			component_length = 0;
+		} else if (++component_length > 255) {
+			return KERNEL_ERROR_ENAMETOOLONG;
+		}
+	}
+
+	bool       read_only = false;
+	const auto real_path = g_mount_points->ResolvePath(std::string(path), &read_only);
+	const bool in_archive = !real_path.empty() && Common::IsArchivePath(real_path);
+	if (real_path.empty() ||
+	    (!in_archive && !Common::File::IsFileExisting(real_path) &&
+	     !Common::File::IsDirectoryExisting(real_path))) {
+		return KERNEL_ERROR_ENOENT;
+	}
+	if (read_only) {
+		return KERNEL_ERROR_EROFS;
+	}
+
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+	// CapyPS5: files inside a packed archive have no host timestamps to set.
+	if (!in_archive) {
+		struct timeval        values[2] {};
+		const struct timeval* native_times = nullptr;
+		if (times != nullptr) {
+			values[0]    = {static_cast<time_t>(times[0].tv_sec),
+			                static_cast<suseconds_t>(times[0].tv_usec)};
+			values[1]    = {static_cast<time_t>(times[1].tv_sec),
+			                static_cast<suseconds_t>(times[1].tv_usec)};
+			native_times = values;
+		}
+		if (::utimes(real_path.c_str(), native_times) != 0) {
+			const int error = errno;
+			LOGF("\tKernelUtimes: %s failed on the host: %s\n", path, strerror(error));
+			switch (static_cast<std::errc>(
+			    std::error_code(error, std::generic_category()).default_error_condition().value())) {
+				case std::errc::no_such_file_or_directory: return KERNEL_ERROR_ENOENT;
+				case std::errc::not_a_directory: return KERNEL_ERROR_ENOTDIR;
+				case std::errc::invalid_argument: return KERNEL_ERROR_EINVAL;
+				case std::errc::filename_too_long: return KERNEL_ERROR_ENAMETOOLONG;
+				// CapyPS5: the guest owns its writable mounts. A host storage policy that refuses
+				// the timestamps (Android shared storage) is not a guest error, so the call
+				// succeeds as it did before the times were stored.
+				case std::errc::permission_denied:
+				case std::errc::operation_not_permitted:
+				case std::errc::read_only_file_system: break;
+				default: return KERNEL_ERROR_EIO;
+			}
+		}
+	}
+#endif
 
 	LOGF("\tKernelUtimes: %s\n", path);
 
