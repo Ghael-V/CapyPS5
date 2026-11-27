@@ -891,6 +891,8 @@ struct Program {
 	std::span<const uint32_t> code;
 	std::vector<Instruction>  instructions;
 	bool                     has_swap_pc = false;
+	// Bytes of the original caller code; appended linked leaf bodies and dispatchers lie past it.
+	uint32_t                 native_bytes = 0;
 	// CapyPS5: a linked program whose leaf bodies the CFG lays out in execution order
 	// (debug.capy.function_table_calls); off keeps the native PC order of the single-call linker.
 	bool                     order_linked_calls = false;

@@ -68,8 +68,11 @@ uint64_t BufferBindingSize(const BufferResource& resource, const ShaderBufferRes
 ResourcePlan ExtractResourcePlan(const Program& program);
 
 // Refreshes cached resources and specialization in place. A failed refresh must not be used.
+// `retry` (optional) is set when the failure is specific to this dispatch (a write overlapping
+// the function table a linked call was resolved from), so the caller can skip and re-link later.
 bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime,
-                          ResourceSnapshot& snapshot, ResourceSpecialization& specialization);
+                          ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
+                          bool* retry = nullptr);
 // Why the last MaterializeResources call on this thread returned false.
 const char* LastMaterializeFailure();
 

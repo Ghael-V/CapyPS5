@@ -49,6 +49,7 @@
 #include <cstring>
 #include <fmt/format.h>
 #include <limits>
+#include <optional>
 #include <span>
 #include <spirv-tools/libspirv.hpp>
 #include <string_view>
@@ -59,6 +60,38 @@
 namespace Libs::Graphics {
 
 namespace {
+
+// Shaders linked by the multi-call linker (debug.capy.function_table_calls) produce very deep IR
+// value graphs; translate, plan and compile them on a large stack.
+constexpr size_t LinkedShaderStackBytes = size_t {256} << 20u;
+
+// Whether a call source is translated, planned and compiled on the large stack. CapyPS5: only
+// sources linked with debug.capy.function_table_calls; the single-call linker keeps its thread.
+bool UsesLinkedShaderStack(const ShaderRecompiler::ShaderSource* source) {
+	return source != nullptr && source->function_table_calls && !source->calls.empty();
+}
+
+// Plan extraction clones the descriptor and SRT value graphs recursively, so it runs on the
+// same large stack as linked-shader translation. A call source's plan also carries the
+// function-table ranges its link was resolved from.
+ShaderRecompiler::IR::ResourcePlan ExtractCallerPlan(const ShaderRecompiler::TranslateResult&  translated,
+                                                     const ShaderRecompiler::ShaderSource* call_source) {
+	ShaderRecompiler::IR::ResourcePlan plan;
+	if (UsesLinkedShaderStack(call_source)) {
+		struct Job {
+			const ShaderRecompiler::TranslateResult* translated;
+			ShaderRecompiler::IR::ResourcePlan*      plan;
+		} job {&translated, &plan};
+		Common::RunWithStack(LinkedShaderStackBytes, [](void* arg) {
+			auto& job  = *static_cast<Job*>(arg);
+			*job.plan = ShaderRecompiler::IR::ExtractResourcePlan(job.translated->program);
+		}, &job);
+	} else {
+		plan = ShaderRecompiler::IR::ExtractResourcePlan(translated.program);
+	}
+	if (call_source != nullptr) plan.call_table_reads = call_source->table_reads;
+	return plan;
+}
 
 uint8_t RemapSourceAlphaFactor(uint8_t factor) {
 	switch (static_cast<Prospero::BlendFactor>(factor)) {
@@ -337,8 +370,13 @@ struct PipelineCache::ProgramCache {
 		bool RefreshCallSource(const ShaderRecompiler::IR::SrtRuntime& runtime) {
 			const auto revision = call_source->revision;
 			ShaderRecompiler::RefreshShaderSource(*call_source, runtime);
+			// A call that cannot be linked from this refresh's values (an empty function table,
+			// callee candidates that disagree) skips the dispatch; a later refresh may link it.
+			skip_dispatch = call_source->unlinkable_call_pc != UINT32_MAX;
+			if (skip_dispatch) return true;
 			// Call-source entries are never prefetched, so their plan may change in place.
-			resource_plan->source_reads = call_source->reads;
+			resource_plan->source_reads     = call_source->reads;
+			resource_plan->call_table_reads = call_source->table_reads;
 			return revision != call_source->revision;
 		}
 
@@ -375,10 +413,19 @@ struct PipelineCache::ProgramCache {
 				}
 			}
 #endif
-			if (materialize &&
-			    !ShaderRecompiler::IR::MaterializeResources(*resource_plan, runtime, resources, specialization)) {
-				EXIT("shader resources could not be materialized again: %s\n",
-				     ShaderRecompiler::IR::LastMaterializeFailure());
+			if (materialize) {
+				bool retry = false;
+				if (!ShaderRecompiler::IR::MaterializeResources(*resource_plan, runtime, resources,
+				                                                specialization, &retry)) {
+					if (!retry) {
+						EXIT("shader resources could not be materialized again: %s\n",
+						     ShaderRecompiler::IR::LastMaterializeFailure());
+					}
+					// The write overlaps the function table this link was resolved from. Skip this
+					// dispatch; the next refresh re-reads the table and re-links.
+					skip_dispatch = true;
+					return nullptr;
+				}
 			}
 			for (auto& candidate: permutations) {
 				const auto& layout = candidate.program.bindings;
@@ -486,15 +533,21 @@ struct PipelineCache::ProgramCache {
 		bool source_changed = false;
 		if (entry != programs.end()) {
 			auto& cached = entry->second;
-			if (cached.skip_dispatch) return {};
 			Permutation* permutation = nullptr;
 			if (cached.call_source) {
+				// The table is re-read on every dispatch: a table that was empty (GPU-written or
+				// uploaded after the pipeline was built) can become linkable later.
 				source_changed = cached.RefreshCallSource(runtime);
+				if (cached.skip_dispatch) return {};
 				if (!source_changed) permutation = cached.FindPermutation<true>(runtime, push_data_cursor);
 			} else {
+				// A shader whose call target could not be planned at all is permanently unsupported.
+				if (cached.skip_dispatch) return {};
 				const bool prefetched = TakePrefetched(cached, runtime);
 				permutation = cached.FindPermutation<false>(runtime, push_data_cursor, !prefetched);
 			}
+			// Materialization rejected this dispatch (a write overlaps the linked table).
+			if (cached.skip_dispatch) return {};
 			if (permutation != nullptr) {
 				input_info.stage = {.program = &permutation->program, .resources = &entry->second.resources};
 				permutation->program.bindings.AdvancePushData(push_data_cursor);
@@ -568,7 +621,34 @@ struct PipelineCache::ProgramCache {
 		if (current != nullptr) {
 			if (!current->calls.empty()) {
 				if (entry == programs.end()) ShaderRecompiler::RefreshShaderSource(*current, runtime);
-				translated = ShaderRecompiler::TranslateProgram(current->linked->decoded, options);
+				if (current->unlinkable_call_pc != UINT32_MAX) {
+					PipelineCacheLog("!!! COMPUTE DISPATCH SKIP !!! shader=0x{:016x} pc=0x{:08x} "
+					                 "reason=GPU-selected callable cannot be linked yet; rendering is incomplete",
+					                 params.hash, current->unlinkable_call_pc);
+					// Keep the source: a later refresh re-reads the table and may be able to link.
+					if (entry == programs.end()) {
+						auto retained = std::make_unique<ShaderRecompiler::ShaderSource>(std::move(source));
+						std::unique_lock lock(programs_mutex);
+						entry = programs.try_emplace(lookup_key, ShaderRecompiler::IR::ResourcePlan{},
+						                             std::move(retained)).first;
+					}
+					entry->second.skip_dispatch = true;
+					return {};
+				}
+				if (UsesLinkedShaderStack(current)) {
+					// The callback is a plain function pointer, so everything it needs goes through `job`.
+					struct Job {
+						const ShaderRecompiler::ShaderSource*   source;
+						const ShaderRecompiler::CompileOptions* options;
+						ShaderRecompiler::TranslateResult*      result;
+					} job {current, &options, &translated};
+					Common::RunWithStack(LinkedShaderStackBytes, [](void* arg) {
+						auto& job   = *static_cast<Job*>(arg);
+						*job.result = ShaderRecompiler::TranslateProgram(job.source->linked->decoded, *job.options);
+					}, &job);
+				} else {
+					translated = ShaderRecompiler::TranslateProgram(current->linked->decoded, options);
+				}
 				translated.program.source_reads = current->reads;
 			} else {
 				translated = ShaderRecompiler::TranslateProgram(current->decoded, options);
@@ -579,16 +659,21 @@ struct PipelineCache::ProgramCache {
 		const bool created = entry == programs.end();
 		if (created) {
 			auto retained = !source.calls.empty() ? std::make_unique<ShaderRecompiler::ShaderSource>(std::move(source)) : nullptr;
+			auto plan     = ExtractCallerPlan(translated, retained.get());
 			{
 				std::unique_lock lock(programs_mutex);
-				entry = programs.try_emplace(lookup_key,
-				    ShaderRecompiler::IR::ExtractResourcePlan(translated.program), std::move(retained)).first;
+				entry = programs.try_emplace(lookup_key, std::move(plan), std::move(retained)).first;
 			}
+			bool retry = false;
 			if (!ShaderRecompiler::IR::MaterializeResources(
 			        *entry->second.resource_plan, runtime, entry->second.resources,
-			        entry->second.specialization)) {
-				EXIT("shader resources could not be materialized (shader 0x%016" PRIx64 "): %s\n",
-				     params.hash, ShaderRecompiler::IR::LastMaterializeFailure());
+			        entry->second.specialization, &retry)) {
+				if (!retry) {
+					EXIT("shader resources could not be materialized (shader 0x%016" PRIx64 "): %s\n",
+					     params.hash, ShaderRecompiler::IR::LastMaterializeFailure());
+				}
+				entry->second.skip_dispatch = true;
+				return {};
 			}
 		} else if (source_changed) {
 			ReplacePlan(entry->second, translated);
@@ -597,6 +682,7 @@ struct PipelineCache::ProgramCache {
 				permutation->program.bindings.AdvancePushData(push_data_cursor);
 				return permutation->handle;
 			}
+			if (entry->second.skip_dispatch) return {};
 		}
 		if (!created) {
 			// The plan cached with the entry came from its first translation; a later one can reach
@@ -604,15 +690,46 @@ struct PipelineCache::ProgramCache {
 			// specialization names), and specializing it with the old plan closed the emulator in
 			// ApplyResourceSpecialization. Plan and specialize the translation being compiled.
 			ReplacePlan(entry->second, translated);
+			bool retry = false;
 			if (!ShaderRecompiler::IR::MaterializeResources(*entry->second.resource_plan, runtime,
-			                                                 entry->second.resources, entry->second.specialization)) {
-				EXIT("shader resources could not be materialized (shader 0x%016" PRIx64 "): %s\n", params.hash,
-				     ShaderRecompiler::IR::LastMaterializeFailure());
+			                                                 entry->second.resources, entry->second.specialization,
+			                                                 &retry)) {
+				if (!retry) {
+					EXIT("shader resources could not be materialized (shader 0x%016" PRIx64 "): %s\n", params.hash,
+					     ShaderRecompiler::IR::LastMaterializeFailure());
+				}
+				entry->second.skip_dispatch = true;
+				return {};
 			}
 		}
-		entry->second.permutations.push_back(CompilePermutation(
-		    stage_name, options, std::move(translated), entry->second.specialization, push_data_cursor,
-		    entry->second.FunctionCode()));
+		if (UsesLinkedShaderStack(entry->second.call_source.get())) {
+			// Later passes and SPIR-V emission walk the same deep graphs, so compile on the large
+			// stack too.
+			struct Job {
+				ProgramCache*                                 self;
+				const char*                                   stage_name;
+				const ShaderRecompiler::CompileOptions*       options;
+				ShaderRecompiler::TranslateResult*            translated;
+				const ShaderRecompiler::IR::ResourceSpecialization* specialization;
+				uint32_t                                      push_data_cursor;
+				std::span<const uint32_t>                     function_code;
+				std::optional<Permutation>*                   result;
+			} job {this, stage_name, &options, &translated, &entry->second.specialization, push_data_cursor,
+			       entry->second.FunctionCode(), nullptr};
+			std::optional<Permutation> compiled;
+			job.result = &compiled;
+			Common::RunWithStack(LinkedShaderStackBytes, [](void* arg) {
+				auto& job = *static_cast<Job*>(arg);
+				job.result->emplace(job.self->CompilePermutation(job.stage_name, *job.options,
+				                                                 std::move(*job.translated), *job.specialization,
+				                                                 job.push_data_cursor, job.function_code));
+			}, &job);
+			entry->second.permutations.push_back(std::move(*compiled));
+		} else {
+			entry->second.permutations.push_back(CompilePermutation(
+			    stage_name, options, std::move(translated), entry->second.specialization, push_data_cursor,
+			    entry->second.FunctionCode()));
+		}
 		if constexpr (std::is_same_v<InputInfo, ShaderVertexInputInfo>) {
 			entry->second.permutations.back().program.mesh_compute =
 			    stage == ShaderType::Mesh && input_info.mesh.emulate;
@@ -662,7 +779,7 @@ struct PipelineCache::ProgramCache {
 
 	void ReplacePlan(SourceEntry& entry, const ShaderRecompiler::TranslateResult& translated) {
 		auto plan = std::make_shared<ShaderRecompiler::IR::ResourcePlan>(
-		    ShaderRecompiler::IR::ExtractResourcePlan(translated.program));
+		    ExtractCallerPlan(translated, entry.call_source.get()));
 		std::unique_lock lock(programs_mutex);
 		entry.resource_plan = std::move(plan);
 	}

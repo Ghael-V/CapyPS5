@@ -2104,7 +2104,8 @@ const char* LastMaterializeFailure() {
 }
 
 bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime,
-                          ResourceSnapshot& snapshot, ResourceSpecialization& specialization) {
+                          ResourceSnapshot& snapshot, ResourceSpecialization& specialization,
+                          bool* retry) {
 	auto& selector_cache = program.Scratch().selector_keys;
 	selector_cache.resize(program.selector_keys.size());
 	for (auto& keys: selector_cache) keys.resolved = false;
@@ -2240,13 +2241,22 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 		buffer.zero_stride_oob    = descriptor.OutOfBounds() == 0u && stride == 0u;
 		buffer.scalar_empty       = base.scalar && descriptor.GetSize() == 0u;
 	}
-	if (validate_buffer_keys) {
+	if (validate_buffer_keys || !program.call_table_reads.empty()) {
 		// Only the resolved destinations can write. Check after all indirect children exist.
 		for (uint32_t i = 0; i < snapshot.buffers.size(); ++i) {
 			const auto root = i < program.info.buffers.size() ? i : specialization.buffers[i].indirect_root;
 			const auto& resource = program.info.buffers[root];
-			if (resource.written && BufferWriteOverlaps(resource, snapshot.buffers[i], reads))
+			if (!resource.written) continue;
+			if (validate_buffer_keys && BufferWriteOverlaps(resource, snapshot.buffers[i], reads))
 				return SpecializationFail("buffer write overlaps its descriptor selection");
+			// A linked call resolves its target from the function table. A store into that range
+			// would make the shader run the refresh-time link instead of the target it loaded, so
+			// reject the dispatch; the next dispatch refreshes the table and re-links.
+			if (!program.call_table_reads.empty() &&
+			    BufferWriteOverlaps(resource, snapshot.buffers[i], program.call_table_reads)) {
+				if (retry != nullptr) *retry = true;
+				return SpecializationFail("buffer write overlaps a captured call table");
+			}
 		}
 	}
 	snapshot.images.resize(program.info.images.size());

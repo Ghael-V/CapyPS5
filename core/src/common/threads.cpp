@@ -27,6 +27,12 @@
 #include <string>
 #include <thread>
 
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+#include <climits> // PTHREAD_STACK_MIN on some libcs
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
 #ifdef KYTY_WIN_CS
 #include <windows.h> // IWYU pragma: keep
 // IWYU pragma: no_include <winbase.h>
@@ -407,6 +413,59 @@ void CondVar::SignalAll() {
 int Thread::GetThreadIdUnique() {
 	static thread_local int tid = ++g_thread_counter;
 	return tid;
+}
+
+void RunWithStack(size_t stack_bytes, thread_func_t func, void* arg) {
+	struct Context {
+		thread_func_t func;
+		void*         arg;
+	} context {func, arg};
+	// The caller blocks until the work is done, so `context` can live on its stack.
+#if defined(KYTY_WIN_CS)
+	// std::thread cannot choose a stack size. STACK_SIZE_PARAM_IS_A_RESERVATION reserves address
+	// space only; pages are committed as the stack grows, so a large value costs little.
+	auto* handle = ::CreateThread(
+	    nullptr, stack_bytes,
+	    [](LPVOID param) -> DWORD {
+		    auto* context = static_cast<Context*>(param);
+		    context->func(context->arg);
+		    return 0;
+	    },
+	    &context, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+	EXIT_IF(handle == nullptr);
+	::WaitForSingleObject(handle, INFINITE);
+	::CloseHandle(handle);
+#elif KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	// No Win32 thread API in this build: run on the calling thread's stack.
+	(void)stack_bytes;
+	context.func(context.arg);
+#else
+	// Default secondary-thread stacks vary (8 MB on Linux from RLIMIT_STACK, 1 MB on Android,
+	// 512 KB on macOS), so always ask for the size explicitly. The size must be a multiple of the
+	// page size on macOS and at least PTHREAD_STACK_MIN everywhere.
+	const auto page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+	size_t     size = std::max<size_t>(stack_bytes, PTHREAD_STACK_MIN);
+	size            = (size + page - 1u) / page * page;
+	pthread_attr_t attr;
+	const int init = ::pthread_attr_init(&attr);
+	EXIT_IF(init != 0);
+	const int set_size = ::pthread_attr_setstacksize(&attr, size);
+	EXIT_IF(set_size != 0);
+	pthread_t thread {};
+	// Linux, Android and macOS map thread stacks lazily, so a large size reserves address space only.
+	const int result = ::pthread_create(
+	    &thread, &attr,
+	    [](void* param) -> void* {
+		    auto* context = static_cast<Context*>(param);
+		    context->func(context->arg);
+		    return nullptr;
+	    },
+	    &context);
+	::pthread_attr_destroy(&attr);
+	EXIT_IF(result != 0);
+	const int joined = ::pthread_join(thread, nullptr);
+	EXIT_IF(joined != 0);
+#endif
 }
 
 } // namespace Common
