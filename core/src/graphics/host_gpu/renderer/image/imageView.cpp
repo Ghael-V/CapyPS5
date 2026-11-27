@@ -412,6 +412,43 @@ vk::ImageView Image::FindView(const ImageViewInfo& view_info) {
 	vk::ImageViewUsageCreateInfo usage {};
 	usage.usage = is_storage ? vk::ImageUsageFlagBits::eStorage
 	                         : image.usage & ~vk::ImageUsageFlagBits::eStorage;
+	// `setprop debug.capy.view_usage_mask 0` gives views the image's usage again, also usage
+	// their format does not support.
+	static Common::DebugFlags::CachedValue view_usage_mask("debug.capy.view_usage_mask", 1);
+	if (!is_storage && view_usage_mask.Get() != 0) {
+		// The view format can differ from the backing format, and the declared usage must be
+		// supported by the view format: VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, for example, cannot
+		// be a color attachment on some implementations.
+		const auto view_features =
+		    m_graphics.GetFormatProperties(normalized.format).optimalTilingFeatures;
+		struct UsageFeature {
+			vk::ImageUsageFlagBits    usage;
+			vk::FormatFeatureFlagBits feature;
+		};
+		const UsageFeature usage_features[] = {
+		    {vk::ImageUsageFlagBits::eTransferSrc, vk::FormatFeatureFlagBits::eTransferSrc},
+		    {vk::ImageUsageFlagBits::eTransferDst, vk::FormatFeatureFlagBits::eTransferDst},
+		    {vk::ImageUsageFlagBits::eSampled, vk::FormatFeatureFlagBits::eSampledImage},
+		    {vk::ImageUsageFlagBits::eColorAttachment, vk::FormatFeatureFlagBits::eColorAttachment},
+		    {vk::ImageUsageFlagBits::eDepthStencilAttachment,
+		     vk::FormatFeatureFlagBits::eDepthStencilAttachment},
+		};
+		auto supported = usage.usage;
+		for (const auto& entry: usage_features) {
+			if ((view_features & entry.feature) == vk::FormatFeatureFlags {}) {
+				supported &= ~vk::ImageUsageFlags {entry.usage};
+			}
+		}
+		// A feedback loop needs an attachment usage of the view.
+		if (!(supported & (vk::ImageUsageFlagBits::eColorAttachment |
+		                   vk::ImageUsageFlagBits::eDepthStencilAttachment))) {
+			supported &= ~vk::ImageUsageFlags {vk::ImageUsageFlagBits::eAttachmentFeedbackLoopEXT};
+		}
+		// A view needs some usage; with none left, keep the image's (as before).
+		if (supported) {
+			usage.usage = supported;
+		}
+	}
 	vk::ImageViewMinLodCreateInfoEXT min_lod {};
 	if (normalized.min_lod != 0 && m_graphics.image_view_min_lod_enabled) {
 		min_lod.minLod = static_cast<float>(normalized.base_level) +
