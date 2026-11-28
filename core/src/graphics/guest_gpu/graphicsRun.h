@@ -85,6 +85,11 @@ public:
 
 	[[nodiscard]] static bool IsGpuThread() noexcept;
 
+	// Commands sent from other threads (SendCommand). The GPU thread drains them between packets
+	// and while it waits for a flip queue slot.
+	void               ProcessCommands();
+	[[nodiscard]] bool HasPendingCommands() const;
+
 private:
 	static constexpr uint32_t ComputePipeCount     = 7;
 	static constexpr uint32_t QueuesPerComputePipe = 8;
@@ -120,7 +125,6 @@ private:
 	void PrefetchSubmission(const PrefetchJob& job, std::stop_token stop);
 
 	void              Enqueue(Submission submission);
-	void              ProcessCommands();
 	// Returns whether the submission finished; `progressed` reports whether it ran any packet.
 	bool              Process(Submission& submission, bool& progressed);
 	static void       ThreadRun(void* data);

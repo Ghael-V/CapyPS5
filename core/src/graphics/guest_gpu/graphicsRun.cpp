@@ -193,11 +193,16 @@ void GuestGpu::SendCommand(Common::UniqueFunction<void>&& command) {
 		command();
 		return;
 	}
-	Common::LockGuard lock(m_queue_mutex);
-	EXIT_IF(!m_accepting);
-	m_commands.push_back(std::move(command));
-	m_pending_commands.fetch_add(1, std::memory_order_release);
-	m_work_available.Signal();
+	{
+		Common::LockGuard lock(m_queue_mutex);
+		EXIT_IF(!m_accepting);
+		m_commands.push_back(std::move(command));
+		m_pending_commands.fetch_add(1, std::memory_order_release);
+		m_work_available.Signal();
+	}
+	// The GPU thread may be asleep in the flip queue until the next Vblank rather than waiting
+	// for work: wake it there too, so a ~5 us command does not wait up to a whole flip interval.
+	m_renderer.GetVideoOut().NotifyGpuCommandQueued();
 }
 
 void GuestGpu::Wake() {
@@ -208,7 +213,7 @@ void GuestGpu::Wake() {
 
 void GuestGpu::ProcessCommands() {
 	EXIT_IF(!IsGpuThread());
-	while (m_pending_commands.load(std::memory_order_acquire) != 0) {
+	while (HasPendingCommands()) {
 		Common::UniqueFunction<void> command;
 		{
 			Common::LockGuard lock(m_queue_mutex);
@@ -219,6 +224,10 @@ void GuestGpu::ProcessCommands() {
 		}
 		command();
 	}
+}
+
+bool GuestGpu::HasPendingCommands() const {
+	return m_pending_commands.load(std::memory_order_acquire) != 0;
 }
 
 void GuestGpu::SendCommandSync(Common::UniqueFunction<void>&& command) {

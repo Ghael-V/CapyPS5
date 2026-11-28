@@ -264,6 +264,7 @@ public:
 	void GetFlipStatus(VideoOutConfig& cfg, VideoOutFlipStatus& out);
 	void Wait(VideoOutConfig& cfg, int index);
 	bool IsSafeForRendering(VideoOutConfig& cfg, int index);
+	void NotifyGpuCommandQueued();
 
 private:
 	enum class RequestState { Reserved, Recording, Ready, Presenting };
@@ -294,6 +295,8 @@ private:
 	bool                 m_processing      = false;
 	bool                 m_gpu_waiting     = false;
 	uint64_t             m_next_request_id = 1;
+	// Set while the GPU thread sleeps in WaitForSubmitSlot ready to drain GuestGpu commands.
+	std::atomic_bool     m_gpu_slot_waiting {false};
 
 	void SignalDoneLocked();
 };
@@ -1314,6 +1317,15 @@ void FlipQueue::Complete(uint64_t request_id) {
 }
 
 void FlipQueue::WaitForSubmitSlot(VideoOutConfig& cfg) {
+	// While the GPU thread waits here for the next Vblank, threads that send it a command
+	// (unmaps, page faults on GPU-tracked memory) wait too: run their commands instead of leaving
+	// them for up to a whole flip interval (Cyberpunk 2077 loading 69 s -> 28 s upstream). The GPU
+	// thread already runs them between packets. `debug.capy.flip_drain_commands 0` sleeps until the
+	// flip as before.
+	static Common::DebugFlags::CachedValue flip_drain_commands("debug.capy.flip_drain_commands", 1);
+	const bool drain = flip_drain_commands.Get() != 0 && Graphics::GuestGpu::IsGpuThread();
+	auto*      gpu   = drain ? &m_presenter.Renderer().GetGpu() : nullptr;
+
 	Common::LockGuard lock(m_mutex);
 	auto belongs_to_port = [&cfg](const auto& request) { return request.cfg == &cfg; };
 	while (std::count_if(m_requests.begin(), m_requests.end(), belongs_to_port) +
@@ -1322,8 +1334,31 @@ void FlipQueue::WaitForSubmitSlot(VideoOutConfig& cfg) {
 		if (m_requests.empty()) {
 			EXIT("video-out queue is saturated by CPU flips queued behind the current EOP\n");
 		}
+		if (drain) {
+			// Pairs with the fence in NotifyGpuCommandQueued: either the sender sees the flag and
+			// signals, or this load sees its command.
+			m_gpu_slot_waiting.store(true, std::memory_order_relaxed);
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+			if (gpu->HasPendingCommands()) {
+				m_gpu_slot_waiting.store(false, std::memory_order_relaxed);
+				m_mutex.Unlock();
+				gpu->ProcessCommands();
+				m_mutex.Lock();
+				continue;
+			}
+		}
 		m_submit_slot_cond_var.Wait(&m_mutex);
 	}
+	m_gpu_slot_waiting.store(false, std::memory_order_relaxed);
+}
+
+void FlipQueue::NotifyGpuCommandQueued() {
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+	if (!m_gpu_slot_waiting.load(std::memory_order_relaxed)) {
+		return;
+	}
+	Common::LockGuard lock(m_mutex);
+	m_submit_slot_cond_var.SignalAll();
 }
 
 void FlipQueue::Wait(VideoOutConfig& cfg, int index) {
@@ -1933,6 +1968,10 @@ void VideoOutDriver::WaitFlipDone(int handle, int index) {
 
 	EXIT_NOT_IMPLEMENTED(!IsValidBufferIndex(index));
 	m_impl->GetFlipQueue().Wait(*ctx, index);
+}
+
+void VideoOutDriver::NotifyGpuCommandQueued() {
+	m_impl->GetFlipQueue().NotifyGpuCommandQueued();
 }
 
 KYTY_SYSV_ABI int VideoOutGetFlipStatus(int handle, VideoOutFlipStatus* status) {
