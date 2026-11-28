@@ -1119,6 +1119,7 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 	for (uint32_t i = 0; i < specialization.images.size(); i++) {
 		const auto& descriptor = snapshot.images[i];
 		auto&       image      = specialization.images[i];
+		image.gfx7_ubnorm      = 0;
 		const auto  base_index = i < program.info.images.size() ? i : image.indirect_root;
 		if (base_index >= program.info.images.size()) {
 			return SpecializationFail(fmt::format("image resource {} has an invalid root", i));
@@ -1189,12 +1190,23 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		                 swizzle != FormatFillSwizzle(format)))) {
 			image.shader_swizzle = swizzle;
 		}
+		// A PS4 UBNORM T# (see Gfx7TextureSharpToGfx10) binds as UNORM; reads are remapped in the
+		// shader. Stores would need the inverse, so a storage view of one stays unsupported.
+		if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 &&
+		    (descriptor.dwords[7] & 0x80000000u) != 0u && ((descriptor.dwords[7] >> 19u) & 3u) != 0u) {
+			if (storage || image.conversion_format != Prospero::BufferFormat::kInvalid) {
+				return SpecializationFail(
+				    fmt::format("image descriptor {} is a PS4 UBNORM storage or converted view", i));
+			}
+			image.gfx7_ubnorm = static_cast<uint8_t>((descriptor.dwords[7] >> 19u) & 3u);
+		}
 		image.numeric_class = Prospero::SampledTextureNumericClass(
 		    depth_bits ? Prospero::BufferFormat::k16UNorm : Prospero::RemapTextureFormat(format));
 		// A stale record of a PS4 table enumerated by key range: drop it as a null image.
 		if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 && image.indirect_root != ImageResource::NoIndirectImage &&
 		    image.indirect_root != i && image.numeric_class == Prospero::TextureNumericClass::Unsupported) {
 			snapshot.images[i].dwords.fill(0u);
+			image.gfx7_ubnorm   = 0;
 			image.numeric_class = base.atomic ? Prospero::TextureNumericClass::Uint : Prospero::TextureNumericClass::Float;
 			image.dimension     = Decoder::ImageDimension::Dim2D;
 			image.cube          = false;
@@ -1356,6 +1368,7 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 					    image.mip_count, image_class.mip_count, static_cast<uint32_t>(image.conversion_format),
 					    static_cast<uint32_t>(image_class.conversion_format));
 					snapshot.images[candidate].dwords.fill(0u);
+					image.gfx7_ubnorm       = 0;
 					image.numeric_class     = image_class.numeric_class;
 					image.dimension         = image_class.dimension;
 					image.mip_count         = image_class.mip_count;
@@ -2300,6 +2313,7 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 		image.cube                       = source.cube;
 		image.emulated_compare           = source.emulated_compare;
 		image.emulated_compare_reference = source.emulated_compare_reference;
+		image.gfx7_ubnorm                = source.gfx7_ubnorm;
 		if (source.emulated_compare) {
 			// Bound and declared as a plain color image; its sampler loses the compare below.
 			image.depth_compare = false;

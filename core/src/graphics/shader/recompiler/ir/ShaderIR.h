@@ -175,6 +175,10 @@ struct ImageResource {
 	// is clamped like the guest format: 0 none, 1 [0, 1] (UNORM), 2 [-1, 1] (SNORM).
 	bool                          emulated_compare           = false;
 	uint8_t                       emulated_compare_reference = 0;
+	// A PS4 UBNORM T# bound as UNORM: what is read is remapped to [-1, 1]. 0 none; 1 and 2 UBNORM
+	// with 8- and 16-bit channels, (x * max - (max / 2 + 1)) / (max / 2), at least -1; 3 UBNORM_NZ,
+	// x * 2 - 1.
+	uint8_t                       gfx7_ubnorm                = 0;
 
 	bool operator==(const ImageResource& other) const = default;
 };

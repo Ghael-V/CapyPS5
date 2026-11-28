@@ -38,6 +38,8 @@ struct ResourceSpecialization {
 		// See ImageResource::emulated_compare.
 		bool                          emulated_compare           = false;
 		uint8_t                       emulated_compare_reference = 0;
+		// See ImageResource::gfx7_ubnorm.
+		uint8_t                       gfx7_ubnorm                = 0;
 		bool                          operator==(const Image&) const = default;
 	};
 

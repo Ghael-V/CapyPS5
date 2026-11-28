@@ -960,6 +960,33 @@ auto EmitImageAccess(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t resul
 	                             result_type, EmitRun);
 }
 
+// A PS4 UBNORM image read through its UNORM view (ImageResource::gfx7_ubnorm): remap the four
+// float components to [-1, 1]. Adapted from shadPS4 (ApplyUnormToUbnorm, the UnormToUbnormNz
+// read conversion), Copyright shadPS4 Emulator Project, GPL-2.0-or-later.
+uint32_t ApplyGfx7Ubnorm(EmitterState& state, uint32_t value, uint8_t remap) {
+	float scale = 2.0f;
+	float bias  = -1.0f;
+	if (remap == 1u || remap == 2u) {
+		// (x * max - half) / (half - 1) with half = max / 2 + 1.
+		const float max  = remap == 1u ? 255.0f : 65535.0f;
+		const float half = remap == 1u ? 128.0f : 32768.0f;
+		scale            = max / (half - 1.0f);
+		bias             = -half / (half - 1.0f);
+	}
+	const auto vector_type = TypeF32Vector(state, 4);
+	const auto splat       = [&](float constant) {
+		const auto component = ConstantF32Value(state, constant);
+		return state.builder.Constant(spv::OpConstantComposite, vector_type, component, component,
+		                              component, component);
+	};
+	const auto scaled  = Binary(state, spv::OpFMul, vector_type, value, splat(scale));
+	const auto biased  = Binary(state, spv::OpFAdd, vector_type, scaled, splat(bias));
+	const auto clamped = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpExtInst, vector_type, clamped, GlslStd450(state),
+	                          GLSLstd450FMax, biased, splat(-1.0f));
+	return clamped;
+}
+
 template <typename Emit>
 uint32_t EmitImageResult(ValueEmitContext& ctx, const IR::Inst& inst, const Emit& emit) {
 	auto& state = ctx.state;
@@ -968,8 +995,11 @@ uint32_t EmitImageResult(ValueEmitContext& ctx, const IR::Inst& inst, const Emit
 	const bool gather = inst.GetOpcode() == IR::ValueOpcode::ImageGatherRaw;
 	const bool dref = HasFlag(mem, Decoder::ImageSampleFlagCompare);
 	const bool scalar = dref && !gather;
+	// Candidates with a different UBNORM remap than the root are converted one by one too.
 	const bool mixed = std::ranges::any_of(image.indirect_resources, [&](uint32_t resource) {
-		return state.program.info.images[resource].numeric_class != image.numeric_class;
+		const auto& candidate = state.program.info.images[resource];
+		return candidate.numeric_class != image.numeric_class ||
+		       candidate.gfx7_ubnorm != image.gfx7_ubnorm;
 	});
 	const auto native_type = [&](uint32_t resource) {
 		return scalar ? TypeF32(state) : ImageVectorType(
@@ -982,6 +1012,11 @@ uint32_t EmitImageResult(ValueEmitContext& ctx, const IR::Inst& inst, const Emit
 		if (!scalar) {
 			value = gather ? UnpackImageGather(ctx, candidate_mem, value)
 			               : UnpackImageTexel(ctx, candidate_mem, value);
+			const auto& candidate = state.program.info.images[resource];
+			if (!dref && candidate.gfx7_ubnorm != 0u &&
+			    candidate.numeric_class == Prospero::TextureNumericClass::Float) {
+				value = ApplyGfx7Ubnorm(state, value, candidate.gfx7_ubnorm);
+			}
 		}
 		return ResultVector(ctx, value,
 		                    dref ? Prospero::TextureNumericClass::Float

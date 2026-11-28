@@ -256,9 +256,48 @@ uint32_t Gfx7UnifiedBufferFormat(uint32_t dfmt, uint32_t nfmt) {
 	return Small[dfmt].base + (nfmt == Float ? 6u : nfmt);
 }
 
+// gfx7 image NFMTs gfx10 dropped: UBNORM maps [0, max] to [-1, 1] around max / 2 + 1, UBNORM_NZ
+// (UBNORM_OGL) maps [0, 1] to [-1, 1]. Such a T# binds as UNORM and the shader remaps what it
+// reads (ImageResource::gfx7_ubnorm). `debug.capy.gfx7_ubnorm 0` binds it as before: dropped, or
+// read as UNORM for the BC formats.
+static constexpr uint32_t Gfx7NfmtUbnorm   = 10u;
+static constexpr uint32_t Gfx7NfmtUbnormNz = 11u;
+
+static bool Gfx7UbnormEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.gfx7_ubnorm", 1);
+	return enabled.Get() != 0;
+}
+
+// The remap a UBNORM T# needs (see ImageResource::gfx7_ubnorm), 0 for other formats. As in
+// shadPS4, UBNORM centres on the channel's own maximum for 8- and 16-bit channels (BC5 has 8-bit
+// ones) and acts as UBNORM_NZ for the rest.
+static uint32_t Gfx7UbnormRemap(uint32_t dfmt, uint32_t nfmt) {
+	if (nfmt == Gfx7NfmtUbnormNz) {
+		return 3u;
+	}
+	if (nfmt != Gfx7NfmtUbnorm) {
+		return 0u;
+	}
+	switch (dfmt) {
+		case 1u:  // 8
+		case 3u:  // 8_8
+		case 10u: // 8_8_8_8
+		case 39u: // BC5
+			return 1u;
+		case 2u:  // 16
+		case 5u:  // 16_16
+		case 12u: // 16_16_16_16
+			return 2u;
+		default: return 3u;
+	}
+}
+
 // The gfx10 image format number of a gfx7 T#'s DFMT/NFMT.
 static uint32_t Gfx7ImageFormat(uint32_t dfmt, uint32_t nfmt) {
 	constexpr uint32_t Snorm = 1u, Float = 7u, Srgb = 9u;
+	if ((nfmt == Gfx7NfmtUbnorm || nfmt == Gfx7NfmtUbnormNz) && Gfx7UbnormEnabled()) {
+		nfmt = 0u; // UNORM storage; see Gfx7UbnormRemap
+	}
 	switch (dfmt) {
 		case 1u:
 			if (nfmt == Srgb) return 128u;
@@ -332,8 +371,10 @@ void Gfx7TextureSharpToGfx10(uint32_t* fields) {
 	fields[4] = depth | (base_array << 16u);
 	fields[5] = last_mip << 4u;
 	fields[6] = 0u;
-	// For the texture binding: the gfx7 tile index, padded pitch and POW2_PAD.
-	fields[7] = 0x80000000u | (((word3 >> 25u) & 1u) << 30u) | (pitch << 5u) | tile;
+	// For the texture binding: the gfx7 tile index, padded pitch and POW2_PAD; for the shader, the
+	// UBNORM remap in bits 19-20.
+	const uint32_t ubnorm = Gfx7UbnormEnabled() ? Gfx7UbnormRemap(dfmt, nfmt) : 0u;
+	fields[7] = 0x80000000u | (((word3 >> 25u) & 1u) << 30u) | (ubnorm << 19u) | (pitch << 5u) | tile;
 }
 
 bool DecodeGfx7Instruction(std::span<const uint32_t> code, uint32_t word_index, Instruction& inst) {
