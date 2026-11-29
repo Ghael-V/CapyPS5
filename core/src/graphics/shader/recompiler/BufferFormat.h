@@ -30,16 +30,35 @@ struct BufferFormatInfo {
 	bool                   packed_bitfield         = false;
 };
 
-enum class FormattedSourceKind { Memory, Zero, One, Invalid };
+// RawOne is the integer 1 whatever the number format: dst_sel 2 (shadPS4 measurements).
+enum class FormattedSourceKind { Memory, Zero, One, Invalid, RawOne };
 
 struct FormattedSource {
 	FormattedSourceKind kind      = FormattedSourceKind::Zero;
 	uint32_t            component = 0;
 };
 
-constexpr FormattedSource ResolveFormattedSource(const BufferFormatInfo& info, uint32_t selector) {
+// Which of the dst_sel rules the shadPS4 project measured on hardware apply (commit a575ac284):
+// reserved_loads gives the reserved load selectors 2 and 3 their values, store_swizzle reorders
+// formatted buffer stores. `setprop debug.capy.buffer_dst_sel` (read when shaders compile):
+// 0 neither, 1 (default) reserved_loads everywhere and store_swizzle on PS4 guests only, 2 both
+// everywhere. Defined in ShaderRecompiler.cpp.
+struct DstSelRules {
+	bool reserved_loads = false;
+	bool store_swizzle  = false;
+};
+[[nodiscard]] DstSelRules GetDstSelRules();
+
+constexpr FormattedSource ResolveFormattedSource(const BufferFormatInfo& info, uint32_t selector,
+                                                 bool reserved_loads = false) {
 	if (selector == 0u) return {};
 	if (selector == 1u) return {FormattedSourceKind::One, 0};
+	if (reserved_loads && selector == 2u) return {FormattedSourceKind::RawOne, 0};
+	// Reserved selector 3 reads X from a one-channel format and 0 otherwise.
+	if (reserved_loads && selector == 3u && info.component_count != 0u) {
+		return info.component_count == 1u ? FormattedSource {FormattedSourceKind::Memory, 0}
+		                                  : FormattedSource {};
+	}
 	if (selector < 4u || selector > 7u || info.component_count == 0u) {
 		return {FormattedSourceKind::Invalid, 0};
 	}
@@ -48,8 +67,67 @@ constexpr FormattedSource ResolveFormattedSource(const BufferFormatInfo& info, u
 }
 
 constexpr uint32_t FormattedConstantBits(const BufferFormatInfo& info, FormattedSourceKind kind) {
+	if (kind == FormattedSourceKind::RawOne) return 1u;
 	if (kind != FormattedSourceKind::One) return 0;
 	return info.type == ComponentType::Uint || info.type == ComponentType::Sint ? 1u : 0x3f800000u;
+}
+
+// A formatted buffer store does not invert dst_sel: the hardware picks the COMP_SWAP mode that
+// matches dst_sel and reorders through it (measured by the shadPS4 project, a575ac284; adapted
+// from its DstSelStore, credit shadPS4 Emu Project, GPL-2.0-or-later). Returns what memory
+// channel `channel` receives: Memory means data component `component` (the store's VGPRs), or a
+// constant. `format_x_op` is BUFFER_STORE_FORMAT_X, which stores X for any channel selector of a
+// one-channel format.
+constexpr FormattedSource ResolveFormattedStoreSource(const BufferFormatInfo& info,
+                                                      uint32_t swizzle, uint32_t channel,
+                                                      bool format_x_op) {
+	// Selectors per COMP_SWAP mode (Standard, Alternate, StandardReverse, AlternateReverse) and
+	// channel count; 0 leaves the channel zero, 4..7 name a data component.
+	constexpr uint8_t comp_swap[4][4][4] = {
+	    {{4, 0, 0, 0}, {4, 5, 0, 0}, {4, 5, 6, 0}, {4, 5, 6, 7}},
+	    {{5, 0, 0, 0}, {4, 7, 0, 0}, {4, 5, 7, 0}, {6, 5, 4, 7}},
+	    {{6, 0, 0, 0}, {5, 4, 0, 0}, {6, 5, 4, 0}, {7, 6, 5, 4}},
+	    {{7, 0, 0, 0}, {7, 4, 0, 0}, {7, 5, 4, 0}, {7, 4, 5, 6}},
+	};
+	const auto count = info.component_count == 0u ? 1u : info.component_count;
+	const auto sel   = [&](uint32_t c) { return (swizzle >> (c * 3u)) & 7u; };
+	const auto constant = [](uint32_t s) -> FormattedSource {
+		if (s == 1u) return {FormattedSourceKind::One, 0};
+		if (s == 2u) return {FormattedSourceKind::RawOne, 0};
+		return {};
+	};
+	if (channel >= count || channel >= 4u) return {};
+	if (count == 1u && format_x_op) {
+		return sel(0) >= 4u ? FormattedSource {FormattedSourceKind::Memory, 0} : constant(sel(0));
+	}
+	const bool x_is_x = sel(0) == 4u;
+	const bool y_used = sel(1) >= 4u;
+	const bool z_used = sel(2) >= 4u;
+	uint32_t   swap   = 0;
+	switch (count) {
+		case 1: swap = x_is_x ? 0u : 3u; break;
+		case 2:
+			if (y_used && !z_used) {
+				swap = x_is_x ? 0u : 2u;
+			} else {
+				swap = x_is_x || !z_used ? 1u : 3u;
+			}
+			break;
+		case 3: swap = 0u; break;
+		default: swap = sel(1) == 5u ? 0u : 2u; break;
+	}
+	const auto slot = comp_swap[swap][count - 1u][channel];
+	if (count <= 2u) {
+		// Two or fewer channels ignore the constants in dst_sel.
+		return slot >= 4u ? FormattedSource {FormattedSourceKind::Memory, slot - 4u}
+		                  : FormattedSource {};
+	}
+	const auto s = sel(slot - 4u);
+	if (s >= 4u) return {FormattedSourceKind::Memory, comp_swap[swap][3][s - 4u] - 4u};
+	if (s == 3u) {
+		return swap == 0u ? FormattedSource {FormattedSourceKind::Memory, 3} : FormattedSource {};
+	}
+	return constant(s);
 }
 
 constexpr Prospero::BufferFormat DecodeTBufferFormat(uint32_t data_format, uint32_t number_format) {

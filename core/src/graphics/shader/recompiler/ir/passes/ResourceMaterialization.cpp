@@ -2410,10 +2410,15 @@ void ApplyResourceSpecialization(Program& program, const ResourceSpecialization&
 						const auto components = d16 ? memory.component_count : count;
 						std::array<uint32_t, 4> constants {};
 						for (uint32_t component = 0; component < components; component++) {
+							const auto selector = GetDstSel(buffer.descriptor_swizzle, component);
+							// Reserved selector 2 reads the integer 1 like the emitter's loads.
+							const bool raw_one =
+							    selector == 2u && Format::GetDstSelRules().reserved_loads;
 							if (format.type == Format::ComponentType::Unknown ||
-							    GetDstSel(buffer.descriptor_swizzle, component) != 1u) continue;
+							    (selector != 1u && !raw_one)) continue;
 							auto one = Format::FormattedConstantBits(
-							    format, Format::FormattedSourceKind::One);
+							    format, raw_one ? Format::FormattedSourceKind::RawOne
+							                    : Format::FormattedSourceKind::One);
 							if (d16 && one == 0x3f800000u) one = 0x3c00u;
 							constants[d16 ? component / 2u : component] |=
 							    one << (d16 ? (component % 2u) * 16u : 0u);

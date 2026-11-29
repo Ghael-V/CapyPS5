@@ -60,7 +60,7 @@ void Translator::TranslateEmbeddedFetch(const Decoder::Instruction& inst, uint32
 		auto source = Format::FormattedSource {Format::FormattedSourceKind::Memory, component};
 		if (inst.formatted && !inst.typed) {
 			const auto sel = GetDstSel(resource.DstSelXYZW(), component);
-			source = Format::ResolveFormattedSource(format, sel);
+			source = Format::ResolveFormattedSource(format, sel, Format::GetDstSelRules().reserved_loads);
 			if (source.kind == Format::FormattedSourceKind::Invalid) {
 				Common::DebugFlags::NoteOnce("CapyPS5-Fetch", (uint64_t {inst.pc} << 8u) ^ attribute ^ (uint64_t {resource.fields[3]} << 32u),
 				    "embedded fetch pc=0x%x attrib=%u comp=%u format=%u sel=%u invalid: substituted",

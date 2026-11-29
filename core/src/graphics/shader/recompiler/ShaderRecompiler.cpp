@@ -4,6 +4,7 @@
 
 #include "graphics/shader/recompiler/ShaderRecompiler.h"
 #include "graphics/shader/recompiler/Tessellation.h"
+#include "graphics/shader/recompiler/BufferFormat.h"
 
 #include "common/assert.h"
 #include "common/debugFlags.h"
@@ -1011,5 +1012,20 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
 	}
 	return result;
 }
+
+namespace Format {
+
+DstSelRules GetDstSelRules() {
+	// 1: the reserved load selectors, which aborted the emitter or read an arbitrary 0/1, take
+	// their measured values everywhere; stores follow COMP_SWAP only on PS4 guests, where shadPS4
+	// measured them (PS5 RDNA2 stores are unmeasured).
+	static Common::DebugFlags::CachedValue rules("debug.capy.buffer_dst_sel", 1);
+	const auto value = rules.Get();
+	return {.reserved_loads = value >= 1,
+	        .store_swizzle  = value >= 2 ||
+	                         (value == 1 && Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7)};
+}
+
+} // namespace Format
 
 } // namespace Libs::Graphics::ShaderRecompiler

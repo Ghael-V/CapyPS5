@@ -553,7 +553,8 @@ FormattedSource ResolveFormattedSource(ValueEmitContext& ctx, const IR::MemoryIn
 	}
 	const auto selector = GetDstSel(ctx.state.program.info.buffers[mem.resource].descriptor_swizzle,
 	                                output_component);
-	const auto source = Format::ResolveFormattedSource(info, selector);
+	const auto source =
+	    Format::ResolveFormattedSource(info, selector, Format::GetDstSelRules().reserved_loads);
 	if (source.kind == FormattedSourceKind::Invalid) {
 		ExitDescriptorBindingFailure(ctx.state, IR::DescriptorBindingKind::Buffers, mem.resource,
 		                             "buffer descriptor has reserved dst_sel");
@@ -901,21 +902,33 @@ void StoreFormattedPrepared(ValueEmitContext& ctx, const IR::Inst& inst,
 	// RDNA2 formatted stores transfer the entire format, zero-filling missing VGPRs.
 	const auto count = mem.data_bits == 16u ? mem.component_count : components;
 	const auto plan = PrepareFormattedMemory(ctx, inst, mem, resource, info);
+	// A V# format store reorders the data by the COMP_SWAP mode dst_sel selects; a typed
+	// (tbuffer) store keeps it in order.
+	const bool reorder = !mem.typed && Format::GetDstSelRules().store_swizzle;
+	const auto swizzle = reorder ? ctx.state.program.info.buffers[mem.resource].descriptor_swizzle : 0u;
 	EmitIfCondition(ctx.state, plan.in_bounds, [&]() {
 		auto packed = ConstantU32(ctx.state, 0);
 		for (uint32_t component = 0; component < info.component_count; component++) {
+			const auto source = reorder ? Format::ResolveFormattedStoreSource(info, swizzle, component,
+			                                                                  count == 1u)
+			                            : FormattedSource {FormattedSourceKind::Memory, component};
 			auto value = ConstantU32(ctx.state, 0);
-			if (component < count) {
-				const auto word = mem.data_bits == 16u ? component / 2u : component;
+			if (source.kind == FormattedSourceKind::Memory && source.component < count) {
+				const auto element = source.component;
+				const auto word    = mem.data_bits == 16u ? element / 2u : element;
 				value = data;
 				if (components != 1u) {
 					value = ctx.state.builder.AllocateId();
 					ctx.state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(ctx.state),
 					                              value, data, word);
 				}
-				if (mem.data_bits == 16u && (component & 1u) != 0u)
+				if (mem.data_bits == 16u && (element & 1u) != 0u)
 					value = Binary(ctx.state, spv::OpShiftRightLogical, TypeU32(ctx.state), value,
 					               ConstantU32(ctx.state, 16u));
+			} else if (source.kind != FormattedSourceKind::Memory) {
+				auto constant = Format::FormattedConstantBits(info, source.kind);
+				if (mem.data_bits == 16u && constant == 0x3f800000u) constant = 0x3c00u;
+				value = ConstantU32(ctx.state, constant);
 			}
 			value = EncodeFormattedStoreComponent(ctx.state, info, component, value, mem.data_bits);
 			const auto bits = info.component_bits[component];
@@ -1161,8 +1174,17 @@ uint32_t LoadIndirectFormatted(ValueEmitContext& ctx, const IndirectBufferAccess
 	    IndirectBufferInBounds(state, buffer, 0u, bytes, true));
 	std::array<uint32_t, 4> values {};
 	for (uint32_t output = 0; output < components; ++output) {
-		const auto selector = EmitBitFieldUExtract(state, buffer.selectors,
+		auto selector = EmitBitFieldUExtract(state, buffer.selectors,
 		    ConstantU32(state, output * 3u), ConstantU32(state, 3u));
+		if (Format::GetDstSelRules().reserved_loads) {
+			// Reserved selector 3 reads X from a one-channel format (0 otherwise).
+			selector = Select(
+			    state, TypeU32(state),
+			    AndCondition(state,
+			                 Binary(state, spv::OpIEqual, TypeBool(state), selector, ConstantU32(state, 3)),
+			                 Binary(state, spv::OpIEqual, TypeBool(state), count, ConstantU32(state, 1))),
+			    ConstantU32(state, 4), selector);
+		}
 		const auto component = Binary(
 		    state, spv::OpUMod, TypeU32(state),
 		    Binary(state, spv::OpISub, TypeU32(state), selector, ConstantU32(state, 4)), count);
@@ -1346,10 +1368,17 @@ void DefineIndirectBufferFormats(ValueEmitContext& ctx) {
 	    state, format, format_count, TypeU32(state), [&](uint32_t format) {
 		    const auto info = Format::GetFormatInfo(static_cast<Prospero::BufferFormat>(format));
 		    if (info.type == Format::ComponentType::Unknown) return ConstantU32(state, 0);
+		    // Reserved selector 2 is the integer 1 in any number format.
+		    const auto other = Format::GetDstSelRules().reserved_loads
+		                           ? Select(state, TypeU32(state),
+		                                    Binary(state, spv::OpIEqual, TypeBool(state), selector,
+		                                           ConstantU32(state, 2)),
+		                                    ConstantU32(state, 1), ConstantU32(state, 0))
+		                           : ConstantU32(state, 0);
 		    const auto constant = Select(
 		        state, TypeU32(state),
 		        Binary(state, spv::OpIEqual, TypeBool(state), selector, ConstantU32(state, 1)),
-		        FormattedConstant(ctx, info, FormattedSourceKind::One), ConstantU32(state, 0));
+		        FormattedConstant(ctx, info, FormattedSourceKind::One), other);
 		    return EmitValueOrDefaultIfCondition(
 		        state, Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), selector,
 		                      ConstantU32(state, 4)),
