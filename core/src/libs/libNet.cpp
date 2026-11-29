@@ -193,6 +193,10 @@ int KYTY_SYSV_ABI NetEpollDestroy(int eid) {
 	return FinishSocketCall(Net::EpollDestroy(eid));
 }
 
+int KYTY_SYSV_ABI NetSocketAbort(int s, int flags) {
+	return FinishNetCall(Net::SocketAbort(s, flags));
+}
+
 int KYTY_SYSV_ABI NetSocketClose(int s) {
 	return FinishNetCall(Net::SocketClose(s));
 }
@@ -275,6 +279,7 @@ LIB_DEFINE(InitNet_1_Net) {
 	LIB_FUNC("kOj1HiAGE54", LibNet::NetListen);
 	LIB_FUNC("TSM6whtekok", LibNet::NetShutdown);
 	LIB_FUNC("Q4qBuN-c0ZM", LibNet::NetSocket);
+	LIB_FUNC("zJGf8xjFnQE", LibNet::NetSocketAbort);
 	LIB_FUNC("45ggEzakPJQ", LibNet::NetSocketClose);
 	LIB_FUNC("xphrZusl78E", LibNet::NetGetsockopt);
 	LIB_FUNC("2mKX2Spso7I", LibNet::NetSetsockopt);

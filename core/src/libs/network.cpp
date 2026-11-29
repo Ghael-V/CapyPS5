@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -919,6 +920,13 @@ struct SocketTransport {
 	}
 	std::atomic<NativeSocket> socket;
 	const int                type;
+	// sceNetSocketAbort and sceNetSocketClose interrupt the calls waiting in WaitSocketReady.
+	// Indexed by SOCKET_WAIT_RECV / SOCKET_WAIT_SEND; guarded by abort_mutex.
+	std::mutex              abort_mutex;
+	std::array<int, 2>      waiting {};       // calls waiting on the socket
+	std::array<uint64_t, 2> abort_epoch {};   // bumped by an abort that interrupts them
+	std::array<bool, 2>     pending_abort {}; // a preservation flag: the next call is interrupted
+	std::atomic_bool        closing = false;
 #if defined(_WIN32)
 	std::mutex         receive_mutex;
 	std::vector<char>  receive_buffer;
@@ -958,6 +966,20 @@ constexpr int      EPOLL_ID_BASE = SOCKET_FD_MAX;
 constexpr uint32_t EPOLL_IN      = 0x00000001;
 constexpr uint32_t EPOLL_OUT     = 0x00000002;
 constexpr uint32_t EPOLL_ERR     = 0x00000008;
+constexpr uint32_t EPOLL_HUP     = 0x00000010;
+
+constexpr size_t SOCKET_WAIT_RECV = 0;
+constexpr size_t SOCKET_WAIT_SEND = 1;
+
+constexpr int SOCKET_ABORT_FLAG_RCV_PRESERVATION       = 0x00000001;
+constexpr int SOCKET_ABORT_FLAG_SND_PRESERVATION       = 0x00000002;
+constexpr int SOCKET_ABORT_FLAG_SND_PRESERVATION_AGAIN = 0x00000004;
+constexpr int SOCKET_ABORT_FLAG_VALID_MASK             = SOCKET_ABORT_FLAG_RCV_PRESERVATION |
+                                                         SOCKET_ABORT_FLAG_SND_PRESERVATION |
+                                                         SOCKET_ABORT_FLAG_SND_PRESERVATION_AGAIN;
+
+// Blocking waits are cut into slices this long so that an abort or a close reaches them.
+constexpr int SOCKET_WAIT_SLICE_MS = 50;
 
 struct EpollRegistration {
 	int           id = -1;
@@ -968,6 +990,8 @@ struct EpollSlot {
 	bool                           used = false;
 	std::string                    name;
 	std::vector<EpollRegistration> registrations;
+	int                            active_waits = 0; // EpollWait calls in progress
+	std::vector<int>               pending_hups;     // aborted sockets to report as EPOLL_HUP
 };
 
 static std::mutex                g_epoll_mutex;
@@ -991,6 +1015,7 @@ static void RemoveSocketFromEpolls(int id) {
 		}
 		std::erase_if(epoll.registrations,
 		              [id](const auto& registration) { return registration.id == id; });
+		std::erase(epoll.pending_hups, id);
 	}
 	g_epoll_changed.notify_all();
 }
@@ -1323,6 +1348,91 @@ static int AllocSocketFd(const std::shared_ptr<SocketTransport>& transport, bool
 	}
 
 	return -1;
+}
+
+// A call that would block on a native socket waits here first, in slices, so that
+// sceNetSocketAbort and sceNetSocketClose can interrupt it (closing a socket does not wake a thread
+// blocked on it on Linux). `side` is SOCKET_WAIT_RECV or SOCKET_WAIT_SEND, `timeout_option` the
+// SO_RCVTIMEO or SO_SNDTIMEO that bounds the wait. Returns 0 when the native call may run (it does
+// not block then unless another thread takes the data first), or -1 with the guest error set.
+static int WaitSocketReady(SocketTransport& transport, NativeSocket socket, size_t side,
+                           bool may_block, int timeout_option) {
+	{
+		std::lock_guard lock(transport.abort_mutex);
+		if (std::exchange(transport.pending_abort[side], false)) {
+			return SetGuestSocketError(Posix::POSIX_EINTR);
+		}
+	}
+#if defined(_WIN32)
+	// Closing a socket wakes the calls blocked on it on Windows; aborts only reach later calls.
+	(void)socket;
+	(void)may_block;
+	(void)timeout_option;
+	return 0;
+#else
+	if (!may_block) {
+		return 0;
+	}
+	const int file_flags = ::fcntl(socket, F_GETFL, 0);
+	if (file_flags < 0 || (file_flags & O_NONBLOCK) != 0) {
+		return 0;
+	}
+	std::optional<std::chrono::steady_clock::time_point> deadline;
+	timeval                                              option {};
+	socklen_t                                            option_size = sizeof(option);
+	if (::getsockopt(socket, SOL_SOCKET, timeout_option, &option, &option_size) == 0 &&
+	    option_size == sizeof(option) && (option.tv_sec > 0 || option.tv_usec > 0)) {
+		deadline = std::chrono::steady_clock::now() + std::chrono::seconds(option.tv_sec) +
+		           std::chrono::microseconds(option.tv_usec);
+	}
+
+	uint64_t epoch = 0;
+	{
+		std::lock_guard lock(transport.abort_mutex);
+		transport.waiting[side]++;
+		epoch = transport.abort_epoch[side];
+	}
+	int result = 0;
+	for (;;) {
+		int slice = SOCKET_WAIT_SLICE_MS;
+		if (deadline) {
+			const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+			    *deadline - std::chrono::steady_clock::now() + std::chrono::microseconds(999));
+			if (remaining.count() <= 0) {
+				// What the native call reports when its SO_RCVTIMEO/SO_SNDTIMEO expires.
+				result = SetGuestSocketError(Posix::POSIX_EWOULDBLOCK);
+				break;
+			}
+			slice = static_cast<int>(std::min<int64_t>(slice, remaining.count()));
+		}
+		pollfd descriptor {};
+		descriptor.fd     = socket;
+		descriptor.events = side == SOCKET_WAIT_RECV ? POLLIN : POLLOUT;
+		const int ready   = ::poll(&descriptor, 1, slice);
+		bool      aborted = false;
+		{
+			std::lock_guard lock(transport.abort_mutex);
+			aborted = transport.abort_epoch[side] != epoch;
+		}
+		if (aborted) {
+			result = SetGuestSocketError(Posix::POSIX_EINTR);
+			break;
+		}
+		if (transport.closing.load(std::memory_order_relaxed)) {
+			result = SetGuestSocketError(Posix::POSIX_EBADF);
+			break;
+		}
+		// Ready, an error or a hang-up: the native call reports which.
+		if (ready > 0 || (ready < 0 && errno != EINTR)) {
+			break;
+		}
+	}
+	{
+		std::lock_guard lock(transport.abort_mutex);
+		transport.waiting[side]--;
+	}
+	return result;
+#endif
 }
 
 static int SelectSockets(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
@@ -1685,6 +1795,7 @@ int KYTY_SYSV_ABI EpollCreate(const char* name, int flags) {
 			slot.used = true;
 			slot.name = name;
 			slot.registrations.clear();
+			slot.pending_hups.clear();
 			return EPOLL_ID_BASE + static_cast<int>(index);
 		}
 	}
@@ -1736,6 +1847,7 @@ int KYTY_SYSV_ABI EpollControl(int eid, int op, int id, const NetEpollEvent* eve
 				return SetGuestSocketError(Posix::POSIX_ENOENT);
 			}
 			slot->registrations.erase(registration);
+			std::erase(slot->pending_hups, id);
 			break;
 		default: break;
 	}
@@ -1752,6 +1864,38 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 		return SetGuestSocketError(Posix::POSIX_EINVAL);
 	}
 
+	// An aborted socket is reported once as EPOLL_HUP; its registration stays.
+	const auto take_hups = [events, maxevents](EpollSlot& slot) {
+		int count = 0;
+		while (!slot.pending_hups.empty() && count < maxevents) {
+			const int  id           = slot.pending_hups.front();
+			const auto registration = std::find_if(slot.registrations.begin(), slot.registrations.end(),
+			                                       [id](const auto& value) { return value.id == id; });
+			slot.pending_hups.erase(slot.pending_hups.begin());
+			if (registration == slot.registrations.end()) {
+				continue;
+			}
+			auto& output    = events[count++];
+			output          = registration->event;
+			output.events   = EPOLL_HUP;
+			output.reserved = 0;
+			output.ident    = static_cast<uint64_t>(id);
+		}
+		return count;
+	};
+	struct ActiveWait {
+		explicit ActiveWait(int id): eid(id) {}
+		~ActiveWait() {
+			std::lock_guard lock(g_epoll_mutex);
+			if (auto* slot = GetEpollSlot(eid); slot != nullptr && slot->active_waits > 0) {
+				slot->active_waits--;
+			}
+		}
+		KYTY_CLASS_NO_COPY(ActiveWait);
+		int eid;
+	};
+	std::optional<ActiveWait> active_wait;
+
 	std::vector<EpollRegistration> registrations;
 	{
 		std::unique_lock lock(g_epoll_mutex);
@@ -1759,6 +1903,11 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 		if (slot == nullptr) {
 			return SetGuestSocketError(Posix::POSIX_EBADF);
 		}
+		if (const int hups = take_hups(*slot); hups != 0) {
+			return hups;
+		}
+		slot->active_waits++;
+		active_wait.emplace(eid);
 
 		if (slot->registrations.empty() && timeout != 0) {
 			auto ready = [eid] {
@@ -1834,17 +1983,45 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 		return 0;
 	}
 
-	timeval  host_timeout {};
-	timeval* host_timeout_ptr = nullptr;
+	// Wait in slices so that sceNetSocketAbort on a watched socket is reported (EPOLL_HUP).
+	std::optional<std::chrono::steady_clock::time_point> deadline;
 	if (timeout >= 0) {
-		host_timeout.tv_sec  = timeout / 1000000;
-		host_timeout.tv_usec = timeout % 1000000;
-		host_timeout_ptr     = &host_timeout;
+		deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout);
 	}
-	const int result = SelectSockets(host_nfds, &host_read, &host_write, &host_except,
-	                                 host_timeout_ptr, stream_reads);
-	if (result < 0) {
-		return SetHostSocketError();
+	const auto requested_read   = host_read;
+	const auto requested_write  = host_write;
+	const auto requested_except = host_except;
+	int        result           = 0;
+	for (;;) {
+		auto slice = std::chrono::microseconds(SOCKET_WAIT_SLICE_MS * 1000);
+		if (deadline) {
+			const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+			    *deadline - std::chrono::steady_clock::now());
+			slice = std::clamp(remaining, std::chrono::microseconds::zero(), slice);
+		}
+		timeval host_timeout {};
+		host_timeout.tv_sec  = static_cast<decltype(host_timeout.tv_sec)>(slice.count() / 1000000);
+		host_timeout.tv_usec = static_cast<decltype(host_timeout.tv_usec)>(slice.count() % 1000000);
+		host_read            = requested_read;
+		host_write           = requested_write;
+		host_except          = requested_except;
+		result = SelectSockets(host_nfds, &host_read, &host_write, &host_except, &host_timeout,
+		                       stream_reads);
+		if (result < 0) {
+			return SetHostSocketError();
+		}
+		{
+			std::lock_guard lock(g_epoll_mutex);
+			auto*           slot = GetEpollSlot(eid);
+			if (slot != nullptr) {
+				if (const int hups = take_hups(*slot); hups != 0) {
+					return hups;
+				}
+			}
+		}
+		if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
+			break;
+		}
 	}
 	if (result == 0) {
 		return 0;
@@ -1893,8 +2070,80 @@ int KYTY_SYSV_ABI EpollDestroy(int eid) {
 	slot->used = false;
 	slot->name.clear();
 	slot->registrations.clear();
+	slot->pending_hups.clear();
 	g_epoll_changed.notify_all();
 	return 0;
+}
+
+// Interrupts the calls waiting on the socket (they fail with EINTR) and wakes the EpollWait calls
+// watching it (EPOLL_HUP), without closing it. With a preservation flag and no such call, the next
+// receive or send is interrupted instead.
+int KYTY_SYSV_ABI SocketAbort(int s, int flags) {
+	PRINT_NAME();
+
+	LOGF("\t s     = %d\n"
+	     "\t flags = 0x%08" PRIx32 "\n",
+	     s, static_cast<uint32_t>(flags));
+
+	NativeSocket socket = INVALID_NATIVE_SOCKET;
+	SocketSlot   state;
+	if (!GetSocketBackend(s, &socket, &state)) {
+		return NET_ERROR_EBADF;
+	}
+	if ((flags & ~SOCKET_ABORT_FLAG_VALID_MASK) != 0) {
+		return NET_ERROR_EINVAL;
+	}
+
+	bool woke_epoll = false;
+	{
+		std::lock_guard lock(g_epoll_mutex);
+		for (auto& epoll: g_epolls) {
+			if (!epoll.used || epoll.active_waits == 0) {
+				continue;
+			}
+			const bool registered =
+			    std::any_of(epoll.registrations.begin(), epoll.registrations.end(),
+			                [s](const auto& registration) { return registration.id == s; });
+			if (registered && std::find(epoll.pending_hups.begin(), epoll.pending_hups.end(), s) ==
+			                      epoll.pending_hups.end()) {
+				epoll.pending_hups.push_back(s);
+			}
+			woke_epoll |= registered;
+		}
+	}
+
+	bool blocked_recv = false;
+	bool blocked_send = false;
+	bool preserved    = false;
+	// A virtual (P2P) port shares its transport with others and never waits on it.
+	if (!state.p2p) {
+		auto&           transport = *state.transport;
+		std::lock_guard lock(transport.abort_mutex);
+		blocked_recv = transport.waiting[SOCKET_WAIT_RECV] != 0;
+		blocked_send = transport.waiting[SOCKET_WAIT_SEND] != 0;
+		if (blocked_recv) {
+			transport.abort_epoch[SOCKET_WAIT_RECV]++;
+		} else if ((flags & SOCKET_ABORT_FLAG_RCV_PRESERVATION) != 0) {
+			transport.pending_abort[SOCKET_WAIT_RECV] = true;
+			preserved                                 = true;
+		}
+		// No send here stops after part of its data, so SND_PRESERVATION_AGAIN acts as SND_PRESERVATION.
+		constexpr int send_preservation =
+		    SOCKET_ABORT_FLAG_SND_PRESERVATION | SOCKET_ABORT_FLAG_SND_PRESERVATION_AGAIN;
+		if (blocked_send) {
+			transport.abort_epoch[SOCKET_WAIT_SEND]++;
+		} else if ((flags & send_preservation) != 0) {
+			transport.pending_abort[SOCKET_WAIT_SEND] = true;
+			preserved                                 = true;
+		}
+	} else {
+		preserved = (flags & SOCKET_ABORT_FLAG_VALID_MASK) != 0;
+	}
+
+	if (!blocked_recv && !blocked_send && !preserved && !woke_epoll) {
+		return NET_ERROR_ENOTBLK;
+	}
+	return OK;
 }
 
 int KYTY_SYSV_ABI SocketClose(int s) {
@@ -1907,6 +2156,8 @@ int KYTY_SYSV_ABI SocketClose(int s) {
 		return NET_ERROR_EBADF;
 	}
 	RemoveSocketFromEpolls(s);
+	// Calls still waiting on the socket give up (EBADF) and release it.
+	slot.transport->closing.store(true, std::memory_order_relaxed);
 
 	bool close_transport = slot.transport.use_count() == 1;
 #if defined(_WIN32)
@@ -2118,10 +2369,15 @@ int KYTY_SYSV_ABI Accept(int s, void* addr, uint32_t* addrlen) {
 	     "\t addrlen = 0x%016" PRIx64 "\n",
 	     s, reinterpret_cast<uint64_t>(addr), reinterpret_cast<uint64_t>(addrlen));
 
-	NativeSocket socket = INVALID_NATIVE_SOCKET;
-	if (!GetSocketBackend(s, &socket)) {
+	NativeSocket                     socket = INVALID_NATIVE_SOCKET;
+	std::shared_ptr<SocketTransport> transport;
+	if (!GetSocketBackend(s, &socket, nullptr, &transport)) {
 		return -1;
 	}
+	if (WaitSocketReady(*transport, socket, SOCKET_WAIT_RECV, true, SO_RCVTIMEO) != 0) {
+		return -1;
+	}
+	transport.reset();
 
 	sockaddr_storage host_addr {};
 	SocketLength     host_addrlen = sizeof(host_addr);
@@ -2131,8 +2387,8 @@ int KYTY_SYSV_ABI Accept(int s, void* addr, uint32_t* addrlen) {
 		return SetHostSocketError();
 	}
 
-	auto      transport = std::make_shared<SocketTransport>(accepted, SOCK_STREAM);
-	const int fd        = AllocSocketFd(transport);
+	auto      accepted_transport = std::make_shared<SocketTransport>(accepted, SOCK_STREAM);
+	const int fd                 = AllocSocketFd(accepted_transport);
 	if (fd < 0) {
 		*Posix::GetErrorAddr() = Posix::POSIX_EMFILE;
 		return -1;
@@ -2452,12 +2708,13 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	     s, reinterpret_cast<uint64_t>(buf), len, static_cast<uint32_t>(flags),
 	     reinterpret_cast<uint64_t>(addr), addrlen);
 
-	NativeSocket socket = INVALID_NATIVE_SOCKET;
+	NativeSocket                     socket = INVALID_NATIVE_SOCKET;
+	std::shared_ptr<SocketTransport> transport;
 	if (buf == nullptr) {
 		return SetGuestSocketError(Posix::POSIX_EFAULT);
 	}
 	// UDPP2P requires protocol framing; the native-only lookup rejects raw sends.
-	if (!GetSocketBackend(s, &socket)) {
+	if (!GetSocketBackend(s, &socket, nullptr, &transport)) {
 		return -1;
 	}
 
@@ -2465,6 +2722,11 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	if (host_flags < 0) {
 		return -1;
 	}
+	if (WaitSocketReady(*transport, socket, SOCKET_WAIT_SEND, (flags & 0x80) == 0,
+	                    SO_SNDTIMEO) != 0) {
+		return -1;
+	}
+	transport.reset();
 
 	const auto host_len = static_cast<SocketIoLength>(
 	    std::min<uint64_t>(len, std::numeric_limits<SocketIoLength>::max()));
@@ -2616,6 +2878,10 @@ int64_t KYTY_SYSV_ABI Recvfrom(int s, void* buf, uint64_t len, int flags, void* 
 	} else
 #endif
 	{
+		if (WaitSocketReady(*transport, socket, SOCKET_WAIT_RECV, (flags & 0x80) == 0,
+		                    SO_RCVTIMEO) != 0) {
+			return -1;
+		}
 		transport.reset();
 		if (addr == nullptr) {
 			result = ::recv(socket, static_cast<char*>(buf), host_len, host_flags);
