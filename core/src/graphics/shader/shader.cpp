@@ -991,6 +991,10 @@ void BuildStageStaticKey(const ShaderVertexInputInfo& info, std::vector<uint32_t
 		key.insert(key.end(), {tess.output_control_points, tess.ls_stride, tess.hs_stride,
 		                       tess.patch_base, tess.patch_size, tess.domain, tess.partitioning,
 		                       tess.output_topology});
+		key.push_back(static_cast<uint32_t>(tess.carried.size()));
+		for (const auto& carry: tess.carried) {
+			key.insert(key.end(), {carry.vgpr, carry.offset});
+		}
 	}
 
 	for (int i = 0; i < info.resources_num; i++) {

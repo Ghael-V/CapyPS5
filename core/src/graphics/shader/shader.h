@@ -134,6 +134,15 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 	}
 };
 
+// A VGPR the LS part of a merged LS+HS program leaves for its HS part, read back from the
+// control point's LS output at this byte offset.
+struct ShaderTessellationCarry {
+	uint32_t vgpr   = 0;
+	uint32_t offset = 0;
+
+	bool operator==(const ShaderTessellationCarry&) const = default;
+};
+
 struct ShaderTessellationInputInfo {
 	uint32_t input_control_points  = 0;
 	uint32_t output_control_points = 0;
@@ -144,6 +153,8 @@ struct ShaderTessellationInputInfo {
 	uint32_t domain                = 0;
 	uint32_t partitioning          = 0;
 	uint32_t output_topology       = 0;
+
+	std::vector<ShaderTessellationCarry> carried;
 };
 
 // A PS4 (gfx7) legacy geometry pipeline (ES -> GS -> copy VS) whose GS passes each input
