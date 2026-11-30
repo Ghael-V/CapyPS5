@@ -12,6 +12,7 @@
 #include "common/threads.h"
 #include "common/virtualMemory.h"
 #include "graphics/guest_gpu/graphicsRun.h"
+#include "graphics/host_gpu/rangeSet.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
@@ -95,9 +96,16 @@ static bool IsGpuAddressRange(uint64_t vaddr, uint64_t size) {
 	return Graphics::GuestRange {vaddr, size}.Valid();
 }
 
+// While KernelBatchMap2 runs on this thread: the host ranges it already took off the GPU in one
+// batch and that nothing has mapped again since. Unmaps inside them have nothing left to do.
+static thread_local Graphics::RangeSet* t_batch_gpu_unmapped = nullptr;
+
 static void MapGpuRange(uint64_t vaddr, uint64_t size) {
 	if (g_gpu_resources == nullptr || !IsGpuAddressRange(vaddr, size)) {
 		return;
+	}
+	if (t_batch_gpu_unmapped != nullptr) {
+		t_batch_gpu_unmapped->Subtract(vaddr, size);
 	}
 	GetGpuResources().MapMemory(vaddr, size);
 }
@@ -105,6 +113,14 @@ static void MapGpuRange(uint64_t vaddr, uint64_t size) {
 static void UnmapGpuRange(uint64_t vaddr, uint64_t size, bool discard = false, int caller = __builtin_LINE()) {
 	if (g_gpu_resources == nullptr || !IsGpuAddressRange(vaddr, size)) {
 		return;
+	}
+	if (t_batch_gpu_unmapped != nullptr && t_batch_gpu_unmapped->Intersects(vaddr, size)) {
+		// The batch unmap kept the contents, which also covers a discarding unmap.
+		const bool done = t_batch_gpu_unmapped->Contains(vaddr, size);
+		t_batch_gpu_unmapped->Subtract(vaddr, size);
+		if (done) {
+			return;
+		}
 	}
 #if defined(__ANDROID__)
 	{
@@ -5305,6 +5321,72 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 		return KERNEL_ERROR_EINVAL;
 	}
 
+	// Each GPU unmap is a round trip to the GPU thread, possibly with a GPU finish. Take the
+	// ranges of the unmap entries and of fixed direct mappings (which replace what they land on)
+	// off the GPU together first; the entries then skip that step. With the remap table a map
+	// entry may move later entries' host windows, so gathering stops at the first one.
+	// `debug.capy.batch_gpu_unmap 0` unmaps entry by entry.
+	static Common::DebugFlags::CachedValue batch_gpu_unmap("debug.capy.batch_gpu_unmap", 1);
+	Graphics::RangeSet batch_unmapped;
+	if (g_gpu_resources != nullptr && batch_gpu_unmap.Get() != 0 && t_batch_gpu_unmapped == nullptr) {
+		constexpr int GUEST_MAP_FIXED = 0x10;
+		const bool    remapping       = g_remap_table.load(std::memory_order_relaxed) != nullptr;
+		Graphics::RangeSet gather;
+		int                gathered = 0;
+		for (int i = 0; i < num_entries; i++) {
+			const auto& entry = entries[i];
+			// The main loop stops at the first invalid entry.
+			if (entry.length == 0 || entry.operation < MAP_OP_MAP_DIRECT ||
+			    entry.operation > MAP_OP_TYPE_PROTECT) {
+				break;
+			}
+			const bool map_entry =
+			    entry.operation == MAP_OP_MAP_DIRECT || entry.operation == MAP_OP_MAP_FLEXIBLE;
+			if (remapping && map_entry) {
+				break;
+			}
+			const bool fixed_direct =
+			    entry.operation == MAP_OP_MAP_DIRECT && (flags & GUEST_MAP_FIXED) != 0;
+			if (entry.operation != MAP_OP_UNMAP && !fixed_direct) {
+				continue;
+			}
+			// As UnmapMemory and UnmapMemoryUnfolded compute the host range.
+			constexpr uint64_t page_size = 0x4000;
+			const auto         host      = FoldGuestAddress(reinterpret_cast<uint64_t>(entry.start));
+			const uint64_t     length    = entry.length;
+			if ((host & (page_size - 1)) != 0 || length > UINT64_MAX - host - (page_size - 1)) {
+				continue;
+			}
+			const auto rounded = (length + page_size - 1) & ~(page_size - 1);
+			if (IsGpuAddressRange(host, rounded)) {
+				gather.Add(host, rounded);
+				gathered++;
+			}
+		}
+		if (gathered >= 2) {
+			batch_unmapped        = GetGpuResources().UnmapMemoryBatch(gather);
+			t_batch_gpu_unmapped = &batch_unmapped;
+		}
+	}
+	// Whatever the batch took off the GPU that no entry unmapped or mapped again (an entry failed
+	// or was never reached) is still committed memory: give the GPU back what remains of it.
+	const auto finish_batch = [&batch_unmapped] {
+		if (t_batch_gpu_unmapped != &batch_unmapped) {
+			return;
+		}
+		t_batch_gpu_unmapped = nullptr;
+		batch_unmapped.ForEach([](uint64_t begin, uint64_t end) {
+			std::vector<VirtualRanges::Range> fragments;
+			(void)g_virtual_ranges->QueryFragments(begin, end - begin, &fragments);
+			for (const auto& fragment: fragments) {
+				if (IsCommittedRangeType(fragment.type)) {
+					MapGpuRange(fragment.start, fragment.size);
+				}
+			}
+		});
+		batch_unmapped.Clear();
+	};
+
 	int processed = 0;
 
 	for (int i = 0; i < num_entries; i++, processed++) {
@@ -5349,12 +5431,14 @@ int KYTY_SYSV_ABI KernelBatchMap2(KernelBatchMapEntry* entries, int num_entries,
 			                    static_cast<unsigned long long>(entry->offset), static_cast<unsigned long long>(entry->length),
 			                    static_cast<unsigned>(entry->protection), static_cast<unsigned>(result));
 #endif
+			finish_batch();
 			if (num_entries_out != nullptr) {
 				*num_entries_out = processed;
 			}
 			return result;
 		}
 	}
+	finish_batch();
 
 	if (num_entries_out != nullptr) {
 		*num_entries_out = processed;

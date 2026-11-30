@@ -3169,7 +3169,7 @@ bool TextureCache::DownloadImageMemory(ImageId id) {
 	m_scheduler.DeferPriorityOperation([download = std::move(download), range] {
 		download.buffer->Invalidate(download.offset, range.size);
 		LibKernel::Memory::WriteBacking(range.address, download.mapped, range.size);
-	});
+	}, range);
 	return true;
 }
 

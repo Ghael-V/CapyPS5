@@ -7,13 +7,16 @@
 
 #include "common/common.h"
 #include "common/uniqueFunction.h"
+#include "graphics/host_gpu/regionDefinitions.h"
 #include "graphics/host_gpu/renderer/dynamicState.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/host_gpu/renderer/render.h"
 
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <stop_token>
 #include <thread>
@@ -56,8 +59,12 @@ public:
 	// StartOperation, with the tick being recorded then, so it runs only after the command buffer
 	// its handles reached has completed.
 	void                      DeferRelease(Common::UniqueFunction<void>&& operation);
-	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation);
-	[[nodiscard]] bool        HasPendingPriorityOperations();
+	// `range` is the guest memory the operation touches: an empty GuestRange {} for none (flips,
+	// interrupts), std::nullopt for unknown (treated as touching everything).
+	void                      DeferPriorityOperation(Common::UniqueFunction<void>&& operation,
+	                                                 std::optional<GuestRange> range = std::nullopt);
+	// With a range, only operations that may touch that guest memory count.
+	[[nodiscard]] bool        HasPendingPriorityOperations(std::optional<GuestRange> range = std::nullopt);
 	// Runs after each guest-memory completion, so a guest queue waiting on it retries at once.
 	void                      SetCompletionListener(std::function<void()> listener);
 	[[nodiscard]] static bool InDeferredOperation() noexcept;
@@ -99,11 +106,13 @@ private:
 	struct PendingOperation {
 		Common::UniqueFunction<void> callback;
 		uint64_t                     tick = 0;
+		std::optional<GuestRange>    affected_range = std::nullopt;
 	};
 
 	void BeginNext();
 	void PriorityOperationsThread(std::stop_token stop);
-	void QueueOperation(Common::UniqueFunction<void>&& operation, bool priority);
+	void QueueOperation(Common::UniqueFunction<void>&& operation, bool priority,
+	                    std::optional<GuestRange> affected_range = std::nullopt);
 	void SealReleasesLocked();
 	void RunOperation(Common::UniqueFunction<void>&& operation);
 
@@ -114,14 +123,15 @@ private:
 	CommandBuffer                m_command;
 	DynamicState                 m_dynamic_state;
 	std::queue<PendingOperation> m_pending_operations;
-	std::queue<PendingOperation> m_priority_operations;
+	std::deque<PendingOperation> m_priority_operations;
 	std::vector<Common::UniqueFunction<void>> m_unsealed_releases;
 	std::mutex                   m_operation_mutex;
 	std::condition_variable      m_operation_available;
 	std::jthread                 m_priority_thread;
 	bool                         m_priority_active      = false;
 	uint64_t                     m_priority_active_tick = 0;
-	OperationState               m_operation_state      = OperationState::Open;
+	std::optional<GuestRange>    m_priority_active_range;
+	OperationState              m_operation_state      = OperationState::Open;
 	std::function<void()>        m_completion_listener;
 };
 

@@ -62,6 +62,9 @@ public:
 	/** `discard`: the contents are gone (memory released, or a free range about to be reused),
 	 * so GPU writes are dropped instead of read back. */
 	void               UnmapMemory(uint64_t vaddr, uint64_t size, bool discard = false);
+	/** Unmaps several ranges (contents kept, as UnmapMemory without discard) with one GPU-thread
+	 * round trip. Returns the parts that were mapped, which are now unmapped. */
+	RangeSet           UnmapMemoryBatch(const RangeSet& ranges);
 	void               PrepareBda();
 	// A guest submission (slice) starts: the next PrepareBda uploads what the CPU wrote.
 	void               RequestBdaSync() { m_bda_sync_requested = true; }
@@ -72,6 +75,9 @@ public:
 	void TriggerInterrupt(int event_id, uint32_t context_id);
 
 private:
+	bool UnmapNeedsGpu(uint64_t vaddr, uint64_t size, bool discard);
+	void UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard);
+
 	struct InterruptEqRegistration {
 		LibKernel::EventQueue::KernelEqueue eq       = LibKernel::EventQueue::KERNEL_EQUEUE_INVALID;
 		int                                 event_id = 0;

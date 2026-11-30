@@ -159,43 +159,12 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size, bool discard) {
 		}
 	}
 	const auto unmap = [this, vaddr, size, discard] {
-		// Check cache ownership on the GPU thread. Guest-memory callbacks can still
-		// access a range with no cached data, so they must finish before it is unmapped.
-		// Only GPU-written data must be read back (finishing the GPU) before the range goes away;
-		// images are destroyed after the GPU is done with them. Finishing on every registered
-		// range made Monster Boy, which unmaps memory the GPU used every frame, wait for the
-		// whole GPU each frame (14 FPS). `debug.capy.unmap_finish 1` restores that.
-		static Common::DebugFlags::CachedValue unmap_finish("debug.capy.unmap_finish", 0);
-		const bool needs_gpu =
-		    unmap_finish.Get() != 0
-		        ? (m_buffer_cache.IsRegionRegistered(vaddr, size) || m_texture_cache.IsRegionRegistered(vaddr, size))
-		        : !discard && m_buffer_cache.IsRegionGpuModified(vaddr, size);
-		// Pending priority work is mostly flip and end-of-pipe notifications; when the contents are
-		// discarded only an asynchronous download into the range still has to land first.
-		const bool pending = discard ? m_buffer_cache.HasAsyncDownloadIn(vaddr, size)
-		                             : m_command_scheduler.HasPendingPriorityOperations();
-		if (m_command_scheduler.Active() && (needs_gpu || pending)) {
-#if defined(__ANDROID__)
-			{
-				static Common::DebugFlags::CachedValue unmap_log("debug.capy.unmap_log", 0);
-				if (unmap_log.Get() != 0) {
-					__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Unmap", "finish for 0x%llx+0x%llx discard=%d gpu=%d priority=%d",
-					                    static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(size), discard ? 1 : 0,
-					                    needs_gpu ? 1 : 0, m_command_scheduler.HasPendingPriorityOperations() ? 1 : 0);
-				}
-			}
-#endif
+		if (m_command_scheduler.Active() && UnmapNeedsGpu(vaddr, size, discard)) {
 			const auto tick = m_command_scheduler.CurrentTick();
 			m_command_scheduler.Finish();
 			m_command_scheduler.WaitPriorityOperations(tick);
 		}
-		if (discard) {
-			m_buffer_cache.DiscardGpuWrites(vaddr, size);
-		}
-		m_buffer_cache.InvalidateMemory(vaddr, size);
-		m_texture_cache.UnmapMemory(vaddr, size);
-		std::lock_guard lock(m_mapped_ranges_mutex);
-		m_mapped_ranges.Subtract(vaddr, size);
+		UnmapRangeNow(vaddr, size, discard);
 	};
 	// Shutdown still owns the GPU while queued rendering drains, but its command lane no
 	// longer accepts external work. Use the guest GPU's state for the teardown route.
@@ -204,6 +173,89 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size, bool discard) {
 		return;
 	}
 	m_gpu->SendCommandSync(unmap);
+}
+
+// Runs on the GPU thread (or during teardown): whether the range's GPU work must finish first.
+bool RenderContext::UnmapNeedsGpu(uint64_t vaddr, uint64_t size, bool discard) {
+	// Check cache ownership on the GPU thread. Guest-memory callbacks can still
+	// access a range with no cached data, so they must finish before it is unmapped.
+	// Only GPU-written data must be read back (finishing the GPU) before the range goes away;
+	// images are destroyed after the GPU is done with them. Finishing on every registered
+	// range made Monster Boy, which unmaps memory the GPU used every frame, wait for the
+	// whole GPU each frame (14 FPS). `debug.capy.unmap_finish 1` restores that.
+	static Common::DebugFlags::CachedValue unmap_finish("debug.capy.unmap_finish", 0);
+	const bool needs_gpu =
+	    unmap_finish.Get() != 0
+	        ? (m_buffer_cache.IsRegionRegistered(vaddr, size) || m_texture_cache.IsRegionRegistered(vaddr, size))
+	        : !discard && m_buffer_cache.IsRegionGpuModified(vaddr, size);
+	// Pending priority work is mostly flip and end-of-pipe notifications; when the contents are
+	// discarded only an asynchronous download into the range still has to land first. Otherwise
+	// only priority work that may touch the range counts (flips and interrupts touch none);
+	// `debug.capy.unmap_scoped_wait 0` waits for any pending priority work as before.
+	static Common::DebugFlags::CachedValue scoped_wait("debug.capy.unmap_scoped_wait", 1);
+	const bool pending =
+	    discard ? m_buffer_cache.HasAsyncDownloadIn(vaddr, size)
+	            : m_command_scheduler.HasPendingPriorityOperations(
+	                  scoped_wait.Get() != 0 ? std::optional<GuestRange> {GuestRange {vaddr, size}} : std::nullopt);
+#if defined(__ANDROID__)
+	if (needs_gpu || pending) {
+		static Common::DebugFlags::CachedValue unmap_log("debug.capy.unmap_log", 0);
+		if (unmap_log.Get() != 0) {
+			__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Unmap", "finish for 0x%llx+0x%llx discard=%d gpu=%d priority=%d",
+			                    static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(size), discard ? 1 : 0,
+			                    needs_gpu ? 1 : 0, pending ? 1 : 0);
+		}
+	}
+#endif
+	return needs_gpu || pending;
+}
+
+void RenderContext::UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard) {
+	if (discard) {
+		m_buffer_cache.DiscardGpuWrites(vaddr, size);
+	}
+	m_buffer_cache.InvalidateMemory(vaddr, size);
+	m_texture_cache.UnmapMemory(vaddr, size);
+	std::lock_guard lock(m_mapped_ranges_mutex);
+	m_mapped_ranges.Subtract(vaddr, size);
+}
+
+RangeSet RenderContext::UnmapMemoryBatch(const RangeSet& ranges) {
+	if (CommandScheduler::InDeferredOperation()) {
+		EXIT("unsupported memory unmap from an asynchronous GPU completion\n");
+	}
+	// Only the parts mapped now have anything to unmap; the caller maps the rest back if needed.
+	RangeSet mapped;
+	{
+		std::shared_lock lock(m_mapped_ranges_mutex);
+		ranges.ForEach([&](uint64_t begin, uint64_t end) {
+			m_mapped_ranges.ForEachInRange(begin, end - begin, [&](uint64_t part_begin, uint64_t part_end) {
+				mapped.Add(part_begin, part_end - part_begin);
+			});
+		});
+	}
+	if (mapped.Empty()) {
+		return mapped;
+	}
+	// One trip to the GPU thread and at most one GPU finish for the whole batch.
+	const auto unmap = [this, &mapped] {
+		bool needs_gpu = false;
+		mapped.ForEach([&](uint64_t begin, uint64_t end) {
+			needs_gpu = needs_gpu || UnmapNeedsGpu(begin, end - begin, false);
+		});
+		if (m_command_scheduler.Active() && needs_gpu) {
+			const auto tick = m_command_scheduler.CurrentTick();
+			m_command_scheduler.Finish();
+			m_command_scheduler.WaitPriorityOperations(tick);
+		}
+		mapped.ForEach([&](uint64_t begin, uint64_t end) { UnmapRangeNow(begin, end - begin, false); });
+	};
+	if (m_gpu == nullptr || m_gpu->IsStopping()) {
+		unmap();
+	} else {
+		m_gpu->SendCommandSync(unmap);
+	}
+	return mapped;
 }
 
 void RenderContext::PrepareBda() {

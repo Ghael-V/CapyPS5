@@ -1421,7 +1421,7 @@ bool GuestGpu::Process(Submission& submission, bool& progressed) {
 			    [ready = m_suspend_point_ready] {
 			    SyncRecord("SuspendPoint reached");
 			    ready->Release();
-		    });
+		    }, GuestRange {});
 			cp.BufferFlush();
 			cp.Reset();
 			break;
@@ -2673,7 +2673,7 @@ void CommandProcessor::PrepareCpuFlip(uint64_t request_id) {
 
 	m_renderer.GetVideoOut().PrepareFlip(request_id, command);
 	GetScheduler().DeferPriorityOperation(
-	    [this, request_id] { m_renderer.GetVideoOut().CompleteFlip(request_id); });
+	    [this, request_id] { m_renderer.GetVideoOut().CompleteFlip(request_id); }, GuestRange {});
 	GetScheduler().Flush();
 }
 

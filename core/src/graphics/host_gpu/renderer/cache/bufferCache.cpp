@@ -245,6 +245,14 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	                       vk::PipelineStageFlagBits::eAllCommands |
 	                           vk::PipelineStageFlagBits::eHost,
 	                       {}, 0, nullptr, 1, &after, 0, nullptr);
+	// The guest span the write-back covers, so an unmap elsewhere need not wait for it.
+	uint64_t span_begin = UINT64_MAX;
+	uint64_t span_end   = 0;
+	for (const auto& copy: copies) {
+		span_begin = std::min<uint64_t>(span_begin, buffer_address + copy.srcOffset);
+		span_end   = std::max<uint64_t>(span_end, buffer_address + copy.srcOffset + copy.size);
+	}
+	[[maybe_unused]] const GuestRange span {span_begin, span_end - span_begin};
 	auto publish = [this, mapped, offset, total_size, buffer_address, copies = std::move(copies),
 	                snapshots = std::move(snapshots), owner = std::move(temporary)] {
 		(owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
@@ -273,7 +281,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		}
 	};
 	if constexpr (async) {
-		m_scheduler.DeferPriorityOperation(std::move(publish));
+		m_scheduler.DeferPriorityOperation(std::move(publish), span);
 	} else {
 		const auto tick = m_scheduler.CurrentTick();
 		m_scheduler.Wait(tick);
