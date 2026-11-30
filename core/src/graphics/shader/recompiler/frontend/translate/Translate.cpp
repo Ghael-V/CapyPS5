@@ -16,6 +16,16 @@
 
 namespace Libs::Graphics::ShaderRecompiler::Frontend {
 
+// A float inline constant read as a 64-bit operand is the double of the same value; 1/(2*pi)
+// is the exact double, not the widened f32.
+static std::array<IR::U32, 2> FloatInlineConstantPair(uint32_t f32_bits) {
+	const auto bits = f32_bits == 0x3e22f983u
+	                      ? 0x3fc45f306dc9c882ull
+	                      : std::bit_cast<uint64_t>(static_cast<double>(std::bit_cast<float>(f32_bits)));
+	return {IR::U32(IR::Value(static_cast<uint32_t>(bits))),
+	        IR::U32(IR::Value(static_cast<uint32_t>(bits >> 32u)))};
+}
+
 static IR::DppMoveFlags DppFlags(const Decoder::Operand& operand) {
 	return {
 	    .control        = operand.dpp_ctrl,
@@ -270,12 +280,7 @@ IR::Value Translator::ReadOperand(const Decoder::Operand& operand, IR::Type type
 			if (operand.kind == Decoder::OperandKind::LiteralConstant) {
 				pair = {IR::U32(IR::Value(0u)), IR::U32(IR::Value(operand.value))};
 			} else if (operand.kind == Decoder::OperandKind::FloatInlineConstant) {
-				const auto bits = operand.value == 0x3e22f983u
-				                      ? 0x3fc45f306dc9c882ull
-				                      : std::bit_cast<uint64_t>(static_cast<double>(
-				                            std::bit_cast<float>(operand.value)));
-				pair            = {IR::U32(IR::Value(static_cast<uint32_t>(bits))),
-				                   IR::U32(IR::Value(static_cast<uint32_t>(bits >> 32u)))};
+				pair = FloatInlineConstantPair(operand.value);
 			}
 			if (operand.absolute) {
 				pair[1] = ir.BitwiseAnd(pair[1], IR::U32(IR::Value(0x7fffffffu)));
@@ -516,6 +521,8 @@ std::array<IR::U32, 2> Translator::ReadU32Pair(const Decoder::Operand& operand) 
 			return {ReadRawU32(operand), IR::U32(IR::Value(Decoder::PrivateApertureHigh))};
 		case Decoder::OperandKind::ExecLo: return {ir.GetExecLo(), ir.GetExecHi()};
 		case Decoder::OperandKind::VccLo: return {ir.GetVccLo(), ir.GetVccHi()};
+		// S_MOV_B64 s[0:1], 1.0 and the other 64-bit reads see the double, not f32 bits.
+		case Decoder::OperandKind::FloatInlineConstant: return FloatInlineConstantPair(operand.value);
 		default: break;
 	}
 	const auto low = ApplyBitSourceModifiers(operand, ReadRawU32(operand));
@@ -649,6 +656,10 @@ IR::U32 Translator::ConditionBit(const Decoder::Operand& operand) {
 }
 
 IR::U1 Translator::ReadMask(const Decoder::Operand& operand) {
+	// A wave32 lane mask is a 32-bit operand, so a float inline constant there keeps its f32 bits.
+	if (operand.kind == Decoder::OperandKind::FloatInlineConstant && program.wave_size != 64u) {
+		return ThreadBit({ApplyBitSourceModifiers(operand, ReadRawU32(operand)), IR::U32(IR::Value(0u))});
+	}
 	if (operand.kind == Decoder::OperandKind::LiteralConstant ||
 	    operand.kind == Decoder::OperandKind::IntegerInlineConstant ||
 	    operand.kind == Decoder::OperandKind::FloatInlineConstant) {
