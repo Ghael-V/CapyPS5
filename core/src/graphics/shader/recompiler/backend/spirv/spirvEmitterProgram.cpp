@@ -234,7 +234,7 @@ void EmitBudgetedBackEdge(ValueEmitContext& ctx, const IR::Block* block, const I
                           uint32_t spent) {
 	auto&       state = ctx.state;
 	const auto& term  = block->terminator;
-	const auto  condition = ctx.Def(block->condition);
+	const auto  condition = ctx.Def(block->Condition());
 	const auto  adjusted  = state.builder.AllocateId();
 	if (term.true_block == header) {
 		const auto stay = state.builder.AllocateId();
@@ -296,11 +296,11 @@ void EmitStructuredTerminator(ValueEmitContext& ctx, const IR::Block* block) {
 		case CFG::TerminatorKind::ConditionalBranch: {
 			const auto* true_block  = term.true_block;
 			const auto* false_block = term.false_block;
-			if (true_block == nullptr || false_block == nullptr || block->condition.IsEmpty()) {
+			if (true_block == nullptr || false_block == nullptr) {
 				EmitReturn(ctx);
 				return;
 			}
-			const auto condition = ctx.Def(block->condition);
+			const auto condition = ctx.Def(block->Condition());
 			emit_merge();
 			ctx.state.builder.AddFunction(spv::OpBranchConditional, condition,
 			                              true_block->Definition(), false_block->Definition());
@@ -332,7 +332,7 @@ uint32_t EmitDispatcherNextPc(ValueEmitContext& ctx, const DispatcherFunctionSta
 			EmitDispatcherTarget(ctx, dispatcher, block, term.false_block);
 			const auto selected = ctx.state.builder.AllocateId();
 			ctx.state.builder.AddFunction(spv::OpSelect, TypeU32(ctx.state), selected,
-			                              ctx.Def(block->condition),
+			                              ctx.Def(block->Condition()),
 			                              ConstantU32(ctx.state, term.true_block->id),
 			                              ConstantU32(ctx.state, term.false_block->id));
 			return selected;
@@ -342,18 +342,15 @@ uint32_t EmitDispatcherNextPc(ValueEmitContext& ctx, const DispatcherFunctionSta
 				EmitDispatcherTarget(ctx, dispatcher, block, target);
 			}
 			uint32_t selected = ConstantU32(ctx.state, UINT32_MAX);
-			if (!block->indirect_target.IsEmpty()) {
-				const auto selector = ctx.Def(block->indirect_target);
-				for (const auto& branch: term.cases) {
-					const auto match = ctx.state.builder.AllocateId();
-					const auto next  = ctx.state.builder.AllocateId();
-					ctx.state.builder.AddFunction(spv::OpIEqual, TypeBool(ctx.state), match,
-					                              selector, ConstantU32(ctx.state, branch.value));
-					ctx.state.builder.AddFunction(spv::OpSelect, TypeU32(ctx.state), next, match,
-					                              ConstantU32(ctx.state, branch.target->id),
-					                              selected);
-					selected = next;
-				}
+			const auto selector = ctx.Def(block->IndirectTarget());
+			for (const auto& branch: term.cases) {
+				const auto match = ctx.state.builder.AllocateId();
+				const auto next  = ctx.state.builder.AllocateId();
+				ctx.state.builder.AddFunction(spv::OpIEqual, TypeBool(ctx.state), match, selector,
+				                              ConstantU32(ctx.state, branch.value));
+				ctx.state.builder.AddFunction(spv::OpSelect, TypeU32(ctx.state), next, match,
+				                              ConstantU32(ctx.state, branch.target->id), selected);
+				selected = next;
 			}
 			return selected;
 		}
@@ -520,7 +517,7 @@ void EmitStructuredFunction(ValueEmitContext& ctx) {
 			const auto* cont = block->terminator.continue_block;
 			const auto& back = cont->terminator;
 			if (ctx.state.loop_budget_variable != 0 && back.kind == CFG::TerminatorKind::ConditionalBranch &&
-			    !cont->condition.IsEmpty() && back.true_block != nullptr &&
+			    !cont->Condition().IsEmpty() && back.true_block != nullptr &&
 			    back.false_block != nullptr &&
 			    (back.true_block == block || back.false_block == block)) {
 				continue_budget.emplace(cont, block);
@@ -859,10 +856,6 @@ void EmitProgram(EmitterState& state) {
 					mark_cross_block(inst.Arg(index), consumer);
 				}
 			}
-		}
-		for (size_t index = 0; index < program.blocks.size(); index++) {
-			mark_cross_block(program.blocks[index]->condition, program.blocks[index]);
-			mark_cross_block(program.blocks[index]->indirect_target, program.blocks[index]);
 		}
 		dispatch.header_label       = state.builder.AllocateId();
 		dispatch.select_label       = state.builder.AllocateId();

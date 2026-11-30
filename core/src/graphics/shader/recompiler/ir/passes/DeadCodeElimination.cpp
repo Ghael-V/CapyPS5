@@ -6,18 +6,17 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
 
 void RemoveIdentities(Program& program) {
-	// Resolve metadata before deleting its identity nodes; retain only folded native constants.
+	// Read scalar writes before dead-code elimination removes their SetScalarRegister.
 	for (auto& write: program.scalar_writes) {
-		const auto value = write.value.Resolve();
-		write.value = value.IsImmediate() && value.GetType() == Type::U32 ? value : Value {};
-	}
-	for (auto* block: program.blocks) {
-		block->condition       = block->condition.Resolve();
-		block->indirect_target = block->indirect_target.Resolve();
+		if (const auto* set = std::exchange(write.set, nullptr); set != nullptr) {
+			const auto value = set->Arg(1).Resolve();
+			write.value = value.IsImmediate() && value.GetType() == Type::U32 ? value : Value {};
+		}
 	}
 	for (auto* block: program.blocks) {
 		auto& instructions = block->Instructions();
@@ -67,7 +66,7 @@ void EliminateDeadCode(const BlockList& blocks) {
 		for (auto* block: blocks) {
 			const auto& term = block->terminator;
 			if (term.kind != CFG::TerminatorKind::ConditionalBranch || term.loop_header ||
-			    block->condition.IsImmediate()) continue;
+			    block->Condition().IsImmediate()) continue;
 			for (const bool take_true: {false, true}) {
 				const auto* empty = take_true ? term.false_block : term.true_block;
 				const auto* merge = take_true ? term.true_block : term.false_block;
@@ -79,12 +78,7 @@ void EliminateDeadCode(const BlockList& blocks) {
 					    return inst.GetOpcode() == ValueOpcode::Phi;
 				    })) continue;
 				// Keep the CFG and SSA edges intact; only the empty detour's predicate is dead.
-				for (auto& inst: *block) {
-					if (inst.GetOpcode() == ValueOpcode::Reference &&
-					    inst.Arg(0).Resolve() == block->condition.Resolve())
-						inst.SetArg(0, Value(take_true));
-				}
-				block->condition = Value(take_true);
+				block->SetCondition(Value(take_true));
 				changed = true;
 				break;
 			}
