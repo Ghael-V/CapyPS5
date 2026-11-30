@@ -948,6 +948,10 @@ public:
 			FEXCore::Config::Set(FEXCore::Config::CONFIG_PASSMANAGERDUMPIR, "afteropt");
 		}
 
+		// `setprop debug.capy.rdrand 1`: the guest sees RDRAND/RDSEED (see DetectFexHostFeatures).
+		static Common::DebugFlags::CachedValue rdrand("debug.capy.rdrand", 0);
+		FEXCore::Config::Set(FEXCore::Config::CONFIG_SOFTWARERNG, rdrand.Get() != 0 ? "1" : "0");
+
 		FEXCore::HostFeatures features {};
 		Cpu::DetectFexHostFeatures(features);
 		features.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;

@@ -38,6 +38,7 @@ constexpr uint64_t kHwcap2Sve2       = 1ULL << 1;
 constexpr uint64_t kHwcap2SveBitperm = 1ULL << 4;
 constexpr uint64_t kHwcap2Flagm2     = 1ULL << 7;
 constexpr uint64_t kHwcap2Frint      = 1ULL << 8;
+constexpr uint64_t kHwcap2Rng        = 1ULL << 16;
 constexpr uint64_t kHwcap2Ecv        = 1ULL << 19;
 constexpr uint64_t kHwcap2Afp        = 1ULL << 20;
 constexpr uint64_t kHwcap2Rpres      = 1ULL << 21;
@@ -77,6 +78,14 @@ bool HasSlowLdapur(uint32_t midr) {
 			return true;
 		default: return false;
 	}
+}
+
+// Qualcomm Oryon implements FEAT_RNG, but its RNDRRS never returns a number (RNDR works). As in
+// FEX's HandleErrata (FEX-Emu contributors, MIT).
+bool HasBrokenRndrrs(uint32_t midr) {
+	const uint32_t implementer = (midr >> 24) & 0xff;
+	const uint32_t part        = (midr >> 4) & 0xfff;
+	return implementer == 0x51 && (part == 0x001 || part == 0x002);
 }
 
 void SetFixedFeatures(FEXCore::HostFeatures& features) {
@@ -149,24 +158,35 @@ void DetectFexHostFeatures(FEXCore::HostFeatures& features) {
 	features.SupportsPMULL_128Bit = (hwcap & kHwcapPmull) != 0;
 	features.SupportsCLZERO       = (dczid & 0x10) == 0 && (4U << (dczid & 0xf)) == 64;
 	// Left off, the PS5 CPU does not have them: WAITPKG (SupportsWFXT), AVX-VNNI (SupportsDotProd,
-	// SupportsI8MM), 3DNow!, SSE4a. RDRAND stays off too: on Qualcomm Oryon RNDRRS never succeeds.
+	// SupportsI8MM), 3DNow!, SSE4a. RDRAND and RDSEED stay hidden unless `debug.capy.rdrand 1` (below).
 
 	// Any core with the slow LDAPUR makes the whole process avoid it (threads migrate).
 	// FEX's CPUID takes the core count from CPUMIDRs (FEX's own frontend fills it): left empty, leaf 1
 	// reported no logical processors, leaves 4 and 0x80000008 wrapped to 0xffffffff cores, and the
 	// brand string leaves (0x80000002-4) indexed an empty per-CPU table. A core whose MIDR sysfs
 	// can't read still counts, as an unknown part.
-	bool slow_ldapur = false;
-	const long cpus  = std::max<long>(sysconf(_SC_NPROCESSORS_CONF), 1);
+	bool slow_ldapur     = false;
+	bool broken_rndrrs   = false;
+	const long cpus      = std::max<long>(sysconf(_SC_NPROCESSORS_CONF), 1);
 	features.CPUMIDRs.clear();
 	for (long cpu = 0; cpu < cpus; cpu++) {
 		const uint32_t midr = ReadMidr(cpu);
 		features.CPUMIDRs.push_back(midr);
 		slow_ldapur = slow_ldapur || HasSlowLdapur(midr);
+		// An unreadable MIDR could be an Oryon core: a guest RDSEED loop would never end there.
+		broken_rndrrs = broken_rndrrs || midr == 0 || HasBrokenRndrrs(midr);
 	}
 	if (slow_ldapur) {
 		features.SupportsTSOImm9 = 0;
 	}
+
+	// `setprop debug.capy.rdrand 1` shows the guest RDRAND and RDSEED, which the PS5 CPU has (the
+	// backend then enables FEX's SoftwareRNG, the host's getrandom). FEAT_RNG runs them where it
+	// works; with a broken RNDRRS, RDRAND still uses RNDR and RDSEED the software fallback.
+	static Common::DebugFlags::CachedValue rdrand("debug.capy.rdrand", 0);
+	const bool rng              = (hwcap2 & kHwcap2Rng) != 0;
+	features.SupportsRAND       = rdrand.Get() != 0 && rng && !broken_rndrrs;
+	features.ErrataRNDRRSBroken = rng && broken_rndrrs;
 
 	// `setprop debug.capy.fex_feature_off <mask>` turns single features back off, to measure each:
 	// 1 LRCPC2, 2 FCMA, 4 FlagM, 8 FlagM2, 0x10 FRINTTS, 0x20 ECV, 0x40 RPRES, 0x80 AFP,
@@ -222,6 +242,8 @@ void DetectFexHostFeatures(FEXCore::HostFeatures& features) {
 	add(features.SupportsPreserveAllABI, "preserve_all");
 	add(features.SupportsPMULL_128Bit, "PMULL128");
 	add(features.SupportsCLZERO, "CLZERO");
+	add(features.SupportsRAND, "RNG");
+	add(features.ErrataRNDRRSBroken, "RNG(RNDR only)");
 	__android_log_print(ANDROID_LOG_INFO, "CapyPS5-Cpu", "FEX host features:%s; cache line %u B%s", list.c_str(),
 	                    4U << features.DCacheLineLog2, slow_ldapur ? "; LRCPC2 off (slow LDAPUR core)" : "");
 }
