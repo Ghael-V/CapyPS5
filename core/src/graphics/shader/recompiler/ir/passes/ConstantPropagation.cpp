@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "graphics/shader/recompiler/ir/passes/ConstantPropagation.h"
-#include "common/debugFlags.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "graphics/shader/recompiler/ir/passes/MovRelPruning.h"
 
 #include <algorithm>
 #include <bit>
@@ -1212,9 +1212,12 @@ bool FoldRegisterIndexComparisons(const BlockList& blocks, const std::vector<Ins
 } // namespace
 
 void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
-	// V_MOVRELS/V_MOVRELD mark their M0 comparisons; collect them once and clear the marks.
+	// V_MOVRELS/V_MOVRELD mark their M0 comparisons; collect them once and clear the marks,
+	// unless PruneMovRelCandidates (mode 2) bounds them after read-lane elimination.
+	const auto movrel_mode = MovRelPruneMode();
 	std::vector<Inst*> register_index_comparisons;
 	for (auto* block: blocks) {
+		if (movrel_mode == 2) break;
 		for (auto& inst: *block) {
 			const auto op = inst.GetOpcode();
 			if ((op == ValueOpcode::IEqual32 || op == ValueOpcode::ULessThan32) &&
@@ -1259,8 +1262,7 @@ void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
 		} while (!worklist.pending.empty());
 	};
 	drain();
-	static Common::DebugFlags::CachedValue movrel_prune("debug.capy.movrel_prune", 1);
-	if (!register_index_comparisons.empty() && movrel_prune.Get() != 0 &&
+	if (!register_index_comparisons.empty() && movrel_mode != 0 &&
 	    FoldRegisterIndexComparisons(blocks, register_index_comparisons)) {
 		// Fold the selects and predicates the pruned comparisons fed.
 		for (auto* block: blocks)
