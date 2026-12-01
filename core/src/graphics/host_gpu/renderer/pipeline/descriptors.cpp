@@ -546,7 +546,9 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 	}
 
 	auto& texture_cache = m_context.GetTextureCache();
-	if (descriptor.IsNull()) {
+	// A k8UInt T# that only takes unread atomic ORs binds the null image too (see DropsAtomicUpdates).
+	if (descriptor.IsNull() ||
+	    (resource.atomic && ShaderRecompiler::IR::DropsAtomicUpdates(resource, descriptor.Format()))) {
 		auto       desc = NullTextureDesc(resource, storage ? TextureCache::BindingType::Storage
 		                                                    : TextureCache::BindingType::Texture);
 		const auto id   = texture_cache.FindImage(desc);

@@ -1119,8 +1119,12 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			return SpecializationFail(fmt::format("image resource {} has an invalid class", i));
 		}
 		image.mip_count = ImageMipCount(base, descriptor);
-		// A null T# reads zero; it keeps the dimension and cube its instructions declare.
-		if (NullImageDescriptor(descriptor)) {
+		// A null T# reads zero; it keeps the dimension and cube its instructions declare. So does a
+		// k8UInt T# that only takes unread atomic ORs: the host binds the null image for it too.
+		if (NullImageDescriptor(descriptor) ||
+		    (base.atomic &&
+		     DropsAtomicUpdates(base, static_cast<Prospero::BufferFormat>(
+		                                  (descriptor.dwords[1] >> 20u) & 0x1ffu)))) {
 			image.numeric_class = base.atomic ? Prospero::TextureNumericClass::Uint
 			                                  : Prospero::TextureNumericClass::Float;
 			continue;
