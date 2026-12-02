@@ -1196,6 +1196,27 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 	if (cached.binding.is_bound || cached.binding.is_target) {
 		cached.binding.needs_rebind = true;
 	}
+	// The last depth image to acquire an HTile range holds its pending clears. A texel alias has no
+	// HTile and may write only some tiles before the next depth bind, so a single-subresource owner
+	// first applies the clear that bind would load (with the DB_DEPTH_CLEAR value of its last depth
+	// bind). Array clears may be stale or outside the HTile.
+	// `setprop debug.capy.htile_alias_clear 0` leaves the pending clear unapplied, as before.
+	static Common::DebugFlags::CachedValue htile_alias_clear("debug.capy.htile_alias_clear", 1);
+	if (htile_alias_clear.Get() != 0 &&
+	    cached.info.metadata.kind == ImageMetadataKind::Htile && !info.IsDepth() &&
+	    cached.info.IsDepth() && !cached.depth_id &&
+	    cached.info.resources == ImageSubresources {} &&
+	    (ImageViewOps::DepthAspectMask(cached.backing.format) & vk::ImageAspectFlagBits::eDepth)) {
+		const auto metadata = m_surface_metas.find(cached.info.metadata.range.address);
+		if (metadata != m_surface_metas.end() && metadata->second.owner == cached_id &&
+		    (metadata->second.clear_mask & 1u) != 0) {
+			vk::ClearValue clear {};
+			clear.depthStencil.depth =
+			    std::bit_cast<float>(static_cast<uint32_t>(cached.info.metadata.clear_word));
+			ClearImage(m_scheduler.Current(), cached_id, cached.backing.format,
+			           {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}, clear);
+		}
+	}
 	// Deleting the owner of an HTile range erases its clear state. When the replacement uses the
 	// same range, it takes ownership first, so a pending fast clear still reaches its next pass.
 	if (cached.info.metadata.kind == ImageMetadataKind::Htile &&
