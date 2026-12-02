@@ -196,11 +196,11 @@ private:
 	void                      FreeImage(ImageId id);
 	void                      TouchImage(Image& image);
 	void                      TrackImage(ImageId id);
-	void                      TrackImageHead(ImageId id);
-	void                      TrackImageTail(ImageId id);
 	void                      UntrackImage(ImageId id);
 	void                      UntrackImageHead(ImageId id);
 	void                      UntrackImageTail(ImageId id);
+	// Marks the image CPU dirty if the guest wrote to its untracked head or tail page.
+	void                      MarkDirtyIfEdgesModified(Image& image);
 	// On-demand image readback (debug.capy.image_readback): GPU-written images are queued here and
 	// read-watched at the next GL2 writeback; a CPU access to their pages downloads them first.
 	[[nodiscard]] static bool ImageReadbackEnabled();

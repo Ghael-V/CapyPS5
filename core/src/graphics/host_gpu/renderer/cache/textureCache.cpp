@@ -44,6 +44,47 @@ namespace {
 
 constexpr uint64_t NumFramesBeforeRemoval = 32;
 
+// `setprop debug.capy.edge_hash 0`: do not hash an image's untracked head and tail pages, so a guest
+// rewrite of image bytes there (no write fault reaches the image) leaves the image stale, as before.
+[[nodiscard]] bool EdgeHashEnabled() {
+	static Common::DebugFlags::CachedValue edge_hash("debug.capy.edge_hash", 1);
+	return edge_hash.Get() != 0;
+}
+
+// End of the image's own bytes: a PS4 target ends at its real size, since the rest of its
+// PS5-layout range is the game's next allocation (see InvalidateCpuAliases).
+[[nodiscard]] uint64_t ImageOwnEnd(const Image& image) {
+	const auto& info = image.info;
+	return info.gfx7_guest_size != 0 && info.gfx7_guest_size < info.data.size
+	           ? info.data.address + info.gfx7_guest_size
+	           : info.data.End();
+}
+
+// Hashes [begin, end), at most one tracker page, of guest backing. 0 (not checked) when the range
+// is empty or cannot be read.
+[[nodiscard]] uint64_t HashBackingEdge(uint64_t begin, uint64_t end) {
+	if (end <= begin || end - begin > TRACKER_PAGE_SIZE) {
+		return 0;
+	}
+	std::array<uint8_t, TRACKER_PAGE_SIZE> bytes;
+	if (!LibKernel::Memory::TryReadBacking(begin, bytes.data(), end - begin)) {
+		return 0;
+	}
+	const auto hash = XXH3_64bits(bytes.data(), static_cast<size_t>(end - begin));
+	return hash != 0 ? hash : 1;
+}
+
+[[nodiscard]] uint64_t HashImageHead(const Image& image) {
+	const auto begin = image.info.data.address;
+	const auto end   = Common::AlignDown(begin + TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE);
+	return HashBackingEdge(begin, std::min(end, ImageOwnEnd(image)));
+}
+
+[[nodiscard]] uint64_t HashImageTail(const Image& image) {
+	return HashBackingEdge(Common::AlignDown(image.info.data.End(), TRACKER_PAGE_SIZE),
+	                       ImageOwnEnd(image));
+}
+
 [[nodiscard]] bool DecodeColorClear(const TextureCache::ImageDesc& desc, uint8_t code,
                                   vk::ClearColorValue& clear) {
 	const auto& metadata = desc.info.metadata;
@@ -607,52 +648,21 @@ void TextureCache::TrackImage(ImageId id) {
 		return;
 	}
 	if (!image.IsTracked()) {
-		image.track_addr     = image_begin;
-		image.track_addr_end = image_end;
 		m_page_manager.UpdatePageWatchers<true>(image_begin, image.info.data.size);
-		return;
+	} else {
+		if (image_begin < image.track_addr) {
+			m_page_manager.UpdatePageWatchers<true>(image_begin, image.track_addr - image_begin);
+		}
+		if (image.track_addr_end < image_end) {
+			m_page_manager.UpdatePageWatchers<true>(image.track_addr_end,
+			                                        image_end - image.track_addr_end);
+		}
 	}
-	if (image_begin < image.track_addr) {
-		TrackImageHead(id);
-	}
-	if (image.track_addr_end < image_end) {
-		TrackImageTail(id);
-	}
-}
-
-void TextureCache::TrackImageHead(ImageId id) {
-	auto& image = m_slot_images[id];
-	if (!image.registered) {
-		return;
-	}
-	const auto image_begin = image.info.data.address;
-	if (image_begin == image.track_addr) {
-		return;
-	}
-	if (!image.IsTracked() || image_begin > image.track_addr) {
-		EXIT("TextureCache: invalid image head tracking range\n");
-	}
-	const auto size  = image.track_addr - image_begin;
-	image.track_addr = image_begin;
-	m_page_manager.UpdatePageWatchers<true>(image_begin, size);
-}
-
-void TextureCache::TrackImageTail(ImageId id) {
-	auto& image = m_slot_images[id];
-	if (!image.registered) {
-		return;
-	}
-	const auto image_end = image.info.data.End();
-	if (image_end == image.track_addr_end) {
-		return;
-	}
-	if (!image.IsTracked() || image.track_addr_end > image_end) {
-		EXIT("TextureCache: invalid image tail tracking range\n");
-	}
-	const auto address   = image.track_addr_end;
-	const auto size      = image_end - address;
+	image.track_addr     = image_begin;
 	image.track_addr_end = image_end;
-	m_page_manager.UpdatePageWatchers<true>(address, size);
+	MarkDirtyIfEdgesModified(image);
+	image.head_hash = 0;
+	image.tail_hash = 0;
 }
 
 void TextureCache::UntrackImage(ImageId id) {
@@ -677,6 +687,7 @@ void TextureCache::UntrackImageHead(ImageId id) {
 	}
 	const auto address = Common::AlignDown(begin + TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE);
 	const auto size    = address - begin;
+	image.head_hash    = EdgeHashEnabled() ? HashImageHead(image) : 0;
 	image.track_addr   = address;
 	if (image.track_addr == image.track_addr_end) {
 		MarkAsMaybeDirty(id, image);
@@ -694,12 +705,31 @@ void TextureCache::UntrackImageTail(ImageId id) {
 	}
 	const auto address   = Common::AlignDown(end, TRACKER_PAGE_SIZE);
 	const auto size      = end - address;
+	image.tail_hash      = EdgeHashEnabled() ? HashImageTail(image) : 0;
 	image.track_addr_end = address;
 	if (image.track_addr == image.track_addr_end) {
 		MarkAsMaybeDirty(id, image);
 	}
 	if (size != 0) {
 		m_page_manager.UpdatePageWatchers<false>(address, size);
+	}
+}
+
+// Ported from KytyPS5 37122fc: a guest write to image bytes on an untracked edge page (shared
+// with other data the guest writes) reaches no watcher, so the image would stay stale. Their hash
+// at untrack time tells.
+void TextureCache::MarkDirtyIfEdgesModified(Image& image) {
+	if (image.head_hash == 0 && image.tail_hash == 0) {
+		return;
+	}
+	// Readback writes a GPU-written image's own bytes over its edge pages without a fault.
+	if (!EdgeHashEnabled() ||
+	    (image.IsGpuModified() && (m_readback_linear_images || ImageReadbackEnabled()))) {
+		return;
+	}
+	if ((image.head_hash != 0 && HashImageHead(image) != image.head_hash) ||
+	    (image.tail_hash != 0 && HashImageTail(image) != image.tail_hash)) {
+		image.MarkCpuDirty();
 	}
 }
 
@@ -3467,6 +3497,8 @@ void TextureCache::RunGarbageCollector() {
 			// gfx10 tiler cannot write back.
 			const bool gfx7_tiled = owner->info.IsTiled() && (owner->info.gfx7_micro_pitch != 0 ||
 			                                                  owner->info.gfx7_guest_size != 0);
+			// An edge write means the guest reused the memory: free the image without download.
+			MarkDirtyIfEdgesModified(*owner);
 			if (owner->SafeToDownload() && (!pressured || owner->info.HasStencil() || gfx7_tiled ||
 			                                !DownloadImageMemory(id))) {
 				continue;

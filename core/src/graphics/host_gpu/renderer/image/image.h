@@ -92,6 +92,12 @@ public:
 			m_maybe_cpu_dirty = true;
 		}
 	}
+	// The guest rewrote image bytes without a write fault (see TextureCache::MarkDirtyIfEdgesModified).
+	void MarkCpuDirty() {
+		m_cpu_dirty        = true;
+		m_maybe_cpu_dirty  = false;
+		m_maybe_hash_valid = false;
+	}
 
 	[[nodiscard]] bool IsCpuDirty() const { return m_cpu_dirty || m_maybe_cpu_dirty; }
 	[[nodiscard]] bool IsDefinitelyCpuDirty() const { return m_cpu_dirty; }
@@ -185,6 +191,10 @@ public:
 	mutable uint32_t query_epoch    = 0;
 	uint64_t         track_addr     = 0;
 	uint64_t         track_addr_end = 0;
+	// XXH3 of the image's bytes on its untracked head and tail pages; 0 while tracked (or when
+	// that edge is not checked).
+	uint64_t         head_hash      = 0;
+	uint64_t         tail_hash      = 0;
 	// Pages read-watched (no access) after a GL2 writeback, so a CPU read downloads the image
 	// (TextureCache::TrackImageRead).
 	uint64_t         read_track_addr     = 0;
