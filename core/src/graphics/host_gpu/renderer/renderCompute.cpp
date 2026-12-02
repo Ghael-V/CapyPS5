@@ -70,13 +70,26 @@ bool RenderExecutor::TryConsumeComputeMetaClear(const ShaderComputeInputInfo& in
 	if (resources.buffers.size() != program.info.buffers.size()) {
 		EXIT("compute runtime buffer count does not match shader metadata\n");
 	}
+	// `setprop debug.capy.htile_clear_strict 0` restores the old rule (a dispatch that also writes
+	// plain buffers, images or addresses may still become a clear, dropping those writes).
+	static Common::DebugFlags::CachedValue htile_clear_strict("debug.capy.htile_clear_strict", 1);
+	const bool                             strict = htile_clear_strict.Get() != 0;
+	// A whole-surface clear needs no XOR-swizzled tile addresses, and image and address writes
+	// reach memory other than metadata.
+	if (program.info.has_bitwise_xor ||
+	    (strict && (program.has_address_writes ||
+	                std::ranges::any_of(program.info.images,
+	                                    [](const auto& image) { return image.written; })))) {
+		return false;
+	}
 	auto& cache = buffer.GetContext().GetTextureCache();
 	for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
 		const auto& resource   = program.info.buffers[i];
 		const auto  descriptor = DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
-		// A metadata resource that is also read is not proven to be a full overwrite. Execute it
-		// conservatively instead of replacing the dispatch with a coarse full-surface clear.
-		if ((!resource.written || resource.read) && cache.IsMeta(descriptor.Base48())) {
+		const bool  meta       = cache.IsMeta(descriptor.Base48());
+		// Only write-only metadata becomes a clear: metadata that is also read is not proven to be
+		// fully overwritten, and writes to other memory must still happen.
+		if ((strict && resource.written != meta) || (meta && (!resource.written || resource.read))) {
 			return false;
 		}
 	}
@@ -94,22 +107,20 @@ bool RenderExecutor::TryConsumeComputeMetaClear(const ShaderComputeInputInfo& in
 	    exact_mode >= 2 ||
 	    (exact_mode == 1 && ShaderRecompiler::Decoder::GetGuestIsa() !=
 	                            ShaderRecompiler::Decoder::GuestIsa::Gfx7);
-	if (!program.info.has_bitwise_xor) {
-		for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
-			const auto& resource = program.info.buffers[i];
-			if (resource.written) {
-				const auto descriptor =
-				    DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
-				const auto base = descriptor.Base48();
-				if (exact) {
-					const auto meta_size = cache.MetaRangeSize(base);
-					if (meta_size == 0 || descriptor.GetSize() != meta_size) {
-						continue;
-					}
+	for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
+		const auto& resource = program.info.buffers[i];
+		if (resource.written) {
+			const auto descriptor =
+			    DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
+			const auto base = descriptor.Base48();
+			if (exact) {
+				const auto meta_size = cache.MetaRangeSize(base);
+				if (meta_size == 0 || descriptor.GetSize() != meta_size) {
+					continue;
 				}
-				if (cache.ClearMeta(base)) {
-					return true;
-				}
+			}
+			if (cache.ClearMeta(base)) {
+				return true;
 			}
 		}
 	}
