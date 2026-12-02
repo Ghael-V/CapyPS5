@@ -252,6 +252,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbMemSemaphore(CommandBuffer* buf, const volatile vo
                                            uint8_t mailbox, uint8_t signal_type, uint8_t op);
 uint32_t KYTY_SYSV_ABI  AgcAcbAtomicGdsGetSize();
 uint32_t KYTY_SYSV_ABI  AgcAcbPrimeUtcl2GetSize();
+uint32_t KYTY_SYSV_ABI  AgcDcbPrimeUtcl2GetSize();
 uint32_t KYTY_SYSV_ABI  AgcDcbAtomicGdsGetSize();
 uint32_t KYTY_SYSV_ABI  AgcAcbDmaDataGetSize();
 uint32_t* KYTY_SYSV_ABI AgcAcbDmaData(CommandBuffer* buf, uint8_t dst, uint8_t dst_cache_policy,

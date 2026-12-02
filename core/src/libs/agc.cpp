@@ -3351,6 +3351,13 @@ uint32_t KYTY_SYSV_ABI AgcAcbPrimeUtcl2GetSize() {
 	return 5u * 4u;
 }
 
+uint32_t KYTY_SYSV_ABI AgcDcbPrimeUtcl2GetSize() {
+	PRINT_NAME();
+
+	// AgcDcbPrimeUtcl2 writes the same five-dword packet as the async variant.
+	return AgcAcbPrimeUtcl2GetSize();
+}
+
 uint32_t KYTY_SYSV_ABI AgcDcbAtomicGdsGetSize() {
 	PRINT_NAME();
 

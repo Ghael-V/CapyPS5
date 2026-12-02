@@ -92,6 +92,7 @@ LIB_DEFINE(InitAgcDriver_1) {
 	LIB_FUNC("jt3pl7EN17o", Gen5::AgcDcbPrimeUtcl2);
 	LIB_FUNC("hcIxS8pmXF4", Gen5::AgcAcbAtomicGdsGetSize);
 	LIB_FUNC("eCjKaqeeQ5s", Gen5::AgcAcbPrimeUtcl2GetSize);
+	LIB_FUNC("KjPeVduz6jU", Gen5::AgcDcbPrimeUtcl2GetSize);
 	LIB_FUNC("1tB0xkLNjcw", Gen5::AgcDcbAtomicGdsGetSize);
 	LIB_FUNC("M0ttm8h7SKA", Gen5::AgcAcbDmaDataGetSize);
 	LIB_FUNC("PxKWV2fVAps", Gen5::AgcAcbDispatchIndirectGetSize);
