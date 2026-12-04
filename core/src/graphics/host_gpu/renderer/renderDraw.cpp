@@ -966,9 +966,11 @@ static PreparedVertexBuffers AcquireVertexBuffers(CommandBuffer&               b
 	auto& cache = buffer.GetContext().GetBufferCache();
 	for (uint32_t i = 0; i < merged_count; i++) {
 		auto& range = merged_ranges[i];
-		// PPSA20298
-		const auto size =
-		    Libs::LibKernel::Memory::ClampRangeSize(range.base_address, range.RequestedSize());
+		// PPSA20298. A merged range above the device's buffer size limit is fitted to it; slots
+		// past the fitted end acquire their own range below.
+		const auto size = cache.FitWindow(
+		    range.base_address,
+		    Libs::LibKernel::Memory::ClampRangeSize(range.base_address, range.RequestedSize()));
 		if (size == 0) {
 			Common::DebugFlags::NoteOnce("CapyPS5-Vtx", range.base_address >> 12u,
 			    "vertex range 0x%llx size=%llu is outside guest memory: drawing with a null buffer",
@@ -1026,8 +1028,22 @@ static PreparedVertexBuffers AcquireVertexBuffers(CommandBuffer&               b
 		const auto range = std::find_if(merged_ranges.begin(), merged_ranges.begin() + merged_count,
 		                                [&](const VertexBufferRange& value) {
 			                                return vertex.addr >= value.base_address &&
-			                                       vertex.addr < value.acquired_end;
+			                                       vertex.addr < value.acquired_end &&
+			                                       size <= value.acquired_end - vertex.addr;
 		                                });
+		if (range == merged_ranges.begin() + merged_count) {
+			// The slot starts or ends past its merged range's acquired end (cut at unmapped memory
+			// or at the device's buffer size limit): acquire its own fitted range.
+			const auto fitted = cache.FitWindow(
+			    vertex.addr, Libs::LibKernel::Memory::ClampRangeSize(vertex.addr, size));
+			if (fitted != 0) {
+				const auto [own_buffer, own_offset] = cache.ObtainBuffer(vertex.addr, fitted, false);
+				prepared.buffers[i]                 = own_buffer->Handle();
+				prepared.offsets[i]                 = own_offset;
+				prepared.sizes[i]                   = std::min(size, fitted);
+				continue;
+			}
+		}
 		if (range == merged_ranges.begin() + merged_count || range->binding.first == nullptr) {
 			Common::DebugFlags::NoteOnce("CapyPS5-Vtx", vertex.addr >> 12u ^ 0x8000000000ull,
 			    "vertex buffer 0x%llx has no acquired range: bound to a null buffer",
@@ -1043,7 +1059,7 @@ static PreparedVertexBuffers AcquireVertexBuffers(CommandBuffer&               b
 
 		prepared.buffers[i] = range->binding.first->Handle();
 		prepared.offsets[i] = range->binding.second + vertex.addr - range->base_address;
-		prepared.sizes[i]   = std::min(size, range->acquired_end - vertex.addr);
+		prepared.sizes[i]   = size;
 	}
 
 	return prepared;

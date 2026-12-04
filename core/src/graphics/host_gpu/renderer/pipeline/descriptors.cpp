@@ -1092,7 +1092,7 @@ void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
 				}
 			}
 			const auto requested = size;
-			size = Libs::LibKernel::Memory::ClampRangeSize(address, size);
+			size = cache.FitWindow(address, Libs::LibKernel::Memory::ClampRangeSize(address, size));
 			if (size != requested) {
 				Common::DebugFlags::FrameTrace("    buf[%u] clamped: addr=0x%llx size=%llu -> %llu records=%u",
 				                               resource, static_cast<unsigned long long>(address),

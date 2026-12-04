@@ -10,6 +10,7 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/vulkanCommon.h" // IWYU pragma: export
 
+#include <limits>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -66,6 +67,8 @@ struct GraphicContext {
 	uint32_t                           min_subgroup_size                     = 0;
 	uint32_t                           max_subgroup_size                     = 0;
 	uint32_t                           max_push_descriptors                  = 0;
+	// min(maxBufferSize, maxMemoryAllocationSize): the largest host buffer the buffer cache makes.
+	vk::DeviceSize                     max_buffer_size = std::numeric_limits<vk::DeviceSize>::max();
 	vk::ShaderStageFlags               required_subgroup_size_stages         = {};
 	Common::Mutex                      queue_mutex;
 	uint32_t                           queue_family = static_cast<uint32_t>(-1);

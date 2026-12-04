@@ -1361,12 +1361,21 @@ void WindowContext::CreateVulkan() {
 		EXIT("Could not find suitable device:%s", rejected_devices.c_str());
 	}
 
+	vk::PhysicalDeviceMaintenance4Properties   maintenance4_properties {};
+	vk::PhysicalDeviceVulkan11Properties       vulkan11_properties {};
+	vulkan11_properties.pNext = &maintenance4_properties;
 	vk::PhysicalDevicePushDescriptorProperties push_descriptor_properties {};
+	push_descriptor_properties.pNext = &vulkan11_properties;
 	vk::PhysicalDeviceProperties2              physical_device_properties {};
 	physical_device_properties.pNext = &push_descriptor_properties;
 	graphic_ctx.physical_device.getProperties2(&physical_device_properties);
 	graphic_ctx.physical_device_properties = physical_device_properties.properties;
 	graphic_ctx.max_push_descriptors       = push_descriptor_properties.maxPushDescriptors;
+	// Both are core in Vulkan 1.3, which device selection requires.
+	graphic_ctx.max_buffer_size = std::min(maintenance4_properties.maxBufferSize,
+	                                       vulkan11_properties.maxMemoryAllocationSize);
+	LOGF("Vulkan max buffer size: 0x%" PRIx64 "\n",
+	     static_cast<uint64_t>(graphic_ctx.max_buffer_size));
 	graphic_ctx.physical_device.getMemoryProperties(&graphic_ctx.physical_device_memory_properties);
 	const auto& memory = graphic_ctx.physical_device_memory_properties;
 	for (uint32_t heap = 0; heap < memory.memoryHeapCount; heap++) {
