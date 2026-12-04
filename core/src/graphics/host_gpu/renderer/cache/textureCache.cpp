@@ -371,7 +371,10 @@ bool TextureCache::ReleaseIdleImages(GuestRange requested, uint64_t size) {
 				continue;
 			}
 			TrackImage(id);
-			(void)image->ResolveMaybeCpuHash(image->HashGuestEdges());
+			// TrackImage can mark the image CPU dirty from its edge hashes.
+			if (image->IsMaybeCpuDirty()) {
+				(void)image->ResolveMaybeCpuHash(image->HashGuestEdges());
+			}
 		}
 		// An edge write means the guest reused the memory: free the image without download.
 		MarkDirtyIfEdgesModified(*image);
