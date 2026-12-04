@@ -373,6 +373,8 @@ bool TextureCache::ReleaseIdleImages(GuestRange requested, uint64_t size) {
 			TrackImage(id);
 			(void)image->ResolveMaybeCpuHash(image->HashGuestEdges());
 		}
+		// An edge write means the guest reused the memory: free the image without download.
+		MarkDirtyIfEdgesModified(*image);
 		// As in the GC: GPU-written images are written back first; stencil-backed ones and tiled
 		// PS4 (gfx7) layouts, which the gfx10 tiler cannot write back, stay.
 		const bool gfx7_tiled = image->info.IsTiled() && (image->info.gfx7_micro_pitch != 0 ||
