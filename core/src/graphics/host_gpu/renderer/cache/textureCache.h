@@ -64,6 +64,13 @@ public:
 	[[nodiscard]] bool          FindTargetInfoAt(uint64_t address, uint32_t width, uint32_t height,
 	                                             ImageInfo* info);
 	[[nodiscard]] vk::ImageView FindTexture(ImageId id, const ImageDesc& desc);
+	// A multisampled texture sampled as 2D reads its sample 0 (KytyPS5 pull request #2650): the
+	// view is of a one-sample copy of sample 0 of the layers `desc` views, made outside any render
+	// pass. The copy lives until the texture is deleted; a host image with one sample is returned
+	// as it is.
+	[[nodiscard]] vk::ImageView FindFirstSampleTexture(ImageId id, const ImageDesc& desc);
+	// The first-sample copy of image `id`, or none.
+	[[nodiscard]] ImageId       FirstSampleCopy(ImageId id);
 	[[nodiscard]] vk::ImageView FindRenderTarget(ImageId id, const ImageDesc& desc);
 	[[nodiscard]] vk::ImageView FindDepthTarget(ImageId id, const ImageDesc& desc);
 	// Hosts without attachment feedback loops cannot sample a depth/stencil target that the draw
@@ -193,6 +200,7 @@ private:
 	void                      DeleteImage(ImageId id);
 	// Releases the depth feedback copy of a depth image, if it has one.
 	void                      ReleaseDepthFeedbackCopy(ImageId depth_id);
+	void                      ReleaseFirstSampleCopy(ImageId id);
 	void                      FreeImage(ImageId id);
 	void                      TouchImage(Image& image);
 	void                      TrackImage(ImageId id);
@@ -274,6 +282,8 @@ private:
 	std::atomic<uint64_t>                             m_read_tracked_count {0};
 	// Depth image -> its depth feedback copy (see CopyDepthForFeedback).
 	std::unordered_map<ImageId, ImageId>              m_depth_feedback_copies;
+	// Multisampled image -> its sample-0 copy (see FindFirstSampleTexture).
+	std::unordered_map<ImageId, ImageId>              m_first_sample_copies;
 	std::map<uint64_t, MetaDataInfo>                  m_surface_metas;
 	// Set once a PS4 depth target with an HTile is bound (BufferCache::SynchronizeGfx7Htile).
 	std::atomic_bool                                  m_has_gfx7_htile {false};

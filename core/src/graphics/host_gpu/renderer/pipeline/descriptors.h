@@ -28,6 +28,9 @@ struct TextureBinding {
 	TextureCache::ImageDesc    desc;
 	vk::ImageLayout            layout = vk::ImageLayout::eUndefined;
 	std::vector<vk::ImageView> mip_views;
+	// A 2D MSAA texture sampled as 2D: the view is of its sample-0 copy
+	// (TextureCache::FindFirstSampleTexture).
+	bool                       first_sample = false;
 };
 
 struct PreparedBindings {

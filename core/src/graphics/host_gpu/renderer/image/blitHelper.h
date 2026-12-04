@@ -8,7 +8,9 @@
 #include "common/common.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
+#include <array>
 #include <compare>
+#include <cstdint>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -27,9 +29,21 @@ public:
 	KYTY_CLASS_NO_COPY(BlitHelper);
 
 	void ReinterpretColorAsMsDepth(Image& source, Image& destination);
+	// Draws sample 0 of each layer of a multisampled color image into a one-sample image of the
+	// same format and extent (KytyPS5 pull request #2650).
+	void CopyFirstSample(Image& source, Image& destination, uint32_t base_layer,
+	                     uint32_t layer_count);
 
 private:
+	enum class Pass : uint8_t {
+		ColorToMsDepth,
+		FirstSampleFloat,
+		FirstSampleUint,
+		FirstSampleSint,
+	};
+
 	struct PipelineKey {
+		Pass       pass    = Pass::ColorToMsDepth;
 		uint32_t   samples = 1;
 		vk::Format format  = vk::Format::eUndefined;
 
@@ -49,6 +63,8 @@ private:
 	vk::PipelineLayout      m_pipeline_layout   = nullptr;
 	vk::ShaderModule        m_vertex_shader     = nullptr;
 	vk::ShaderModule        m_fragment_shader   = nullptr;
+	// Float, uint and sint first-sample copies, in Pass order.
+	std::array<vk::ShaderModule, 3> m_first_sample_shaders {};
 	std::vector<Pipeline>   m_pipelines;
 };
 

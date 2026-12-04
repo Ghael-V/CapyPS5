@@ -460,6 +460,7 @@ void TextureCache::DeleteImage(ImageId id) {
 		return;
 	}
 	ReleaseDepthFeedbackCopy(id);
+	ReleaseFirstSampleCopy(id);
 	if (!image->depth_id) {
 		std::vector<ImageId> associations;
 		m_slot_images.ForEach([&](ImageId candidate, const Image& associated) {
@@ -507,6 +508,72 @@ void TextureCache::ReleaseDepthFeedbackCopy(ImageId depth_id) {
 	} else {
 		m_slot_images.erase(copy_id);
 	}
+}
+
+void TextureCache::ReleaseFirstSampleCopy(ImageId id) {
+	const auto found = m_first_sample_copies.find(id);
+	if (found == m_first_sample_copies.end()) {
+		return;
+	}
+	const auto copy_id = found->second;
+	m_first_sample_copies.erase(found);
+	// The copy is never registered: recorded work may still sample it.
+	if (m_scheduler.Active()) {
+		m_scheduler.DeferRelease([this, copy_id] { m_slot_images.erase(copy_id); });
+	} else {
+		m_slot_images.erase(copy_id);
+	}
+}
+
+ImageId TextureCache::FirstSampleCopy(ImageId id) {
+	std::scoped_lock lock {m_lock};
+	const auto found = m_first_sample_copies.find(id);
+	return found != m_first_sample_copies.end() ? found->second : ImageId {};
+}
+
+// Adapted from KytyPS5 pull request #2650 (KytyPS5 contributors). An RDNA2 GPU returns sample 0
+// when a shader samples a 2D MSAA T# as 2D (the recompiler declares such a read 2D: see
+// ReadsFirstSample), and SPIR-V cannot sample a multisampled image.
+vk::ImageView TextureCache::FindFirstSampleTexture(ImageId id, const ImageDesc& desc) {
+	const auto source_view = FindTexture(id, desc);
+	ImageId    copy_id {};
+	{
+		// Slot insertion and erasure race with InvalidateMemory's reads, as in FindImage.
+		std::scoped_lock lock {m_lock};
+		const auto&      source = m_slot_images[id];
+		// A host image with one sample (its sample count clamped) is its own sample 0.
+		if (source.backing.samples == 1) {
+			return source_view;
+		}
+		if (const auto found = m_first_sample_copies.find(id); found != m_first_sample_copies.end()) {
+			const auto& copy = m_slot_images[found->second];
+			if (copy.backing.format != source.backing.format ||
+			    copy.backing.extent != source.backing.extent ||
+			    copy.backing.layers != source.backing.layers) {
+				ReleaseFirstSampleCopy(id);
+			}
+		}
+		if (const auto found = m_first_sample_copies.find(id); found != m_first_sample_copies.end()) {
+			copy_id = found->second;
+		} else {
+			// Same layout and scale as the texture, one sample and no guest memory: never
+			// registered or tracked. Creating it may release idle images.
+			auto       info  = source.info;
+			const auto size  = info.data.size;
+			const auto scale = source.scale;
+			info.data        = {};
+			info.stencil     = {};
+			info.metadata    = {};
+			info.samples     = 1;
+			copy_id          = CreateImageSlot(info, scale, size);
+			m_first_sample_copies.emplace(id, copy_id);
+		}
+	}
+	// References after the insertion: it may move the images.
+	auto& source = m_slot_images[id];
+	auto& copy   = m_slot_images[copy_id];
+	m_blit_helper.CopyFirstSample(source, copy, desc.view_info.base_layer, desc.view_info.layer_count);
+	return copy.FindView(desc.view_info);
 }
 
 ImageId TextureCache::CopyDepthForFeedback(ImageId depth_id, const ImageSubresourceRange& range,

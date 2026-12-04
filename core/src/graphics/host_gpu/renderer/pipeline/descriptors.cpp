@@ -886,7 +886,17 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 		(void)SelectSampledColorView(image->info.pixel_format, pixel_format,
 		                             descriptor.DstSelXYZW());
 	}
-	return {id, nullptr, std::move(desc)};
+	// The recompiler declares a 2D MSAA T# sampled as 2D a 2D image (ReadsFirstSample): it reads
+	// sample 0 (KytyPS5 pull request #2650).
+	const bool first_sample =
+	    !storage && multisampled &&
+	    resource.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim2D;
+	if (first_sample && (stencil_association || image->info.IsDepth())) {
+		EXIT("sample 0 of a multisampled depth or stencil texture is not supported\n");
+	}
+	TextureBinding binding {id, nullptr, std::move(desc)};
+	binding.first_sample = first_sample;
+	return binding;
 }
 
 static vk::Sampler NativeSampler(RenderContext&                       context,
@@ -1188,6 +1198,8 @@ void RenderExecutor::RebindImages(PreparedBindings& prepared) {
 				binding.mip_views.push_back(texture_cache.FindTexture(binding.image_id, desc));
 			}
 			binding.image_view = binding.mip_views.front();
+		} else if (binding.first_sample) {
+			binding.image_view = texture_cache.FindFirstSampleTexture(binding.image_id, binding.desc);
 		} else {
 			binding.image_view = texture_cache.FindTexture(binding.image_id, binding.desc);
 		}
@@ -1399,6 +1411,16 @@ void RenderExecutor::CommitBindings(CommandBuffer&                     buffer,
 				              vk::AccessFlagBits2::eShaderRead, range, vk_buffer);
 			}
 			binding.layout = image.backing.state.layout;
+			if (binding.first_sample) {
+				// The descriptor holds the sample-0 copy, which keeps its own layout.
+				auto& cache = m_context.GetTextureCache();
+				if (const auto copy_id = cache.FirstSampleCopy(binding.image_id)) {
+					auto& copy = cache.GetImage(copy_id);
+					copy.Transit(vk::ImageLayout::eShaderReadOnlyOptimal,
+					             vk::AccessFlagBits2::eShaderRead, {}, vk_buffer);
+					binding.layout = copy.backing.state.layout;
+				}
+			}
 		}
 
 		std::array<size_t, ShaderRecompiler::IR::ImageBindingCount> image_starts {};
