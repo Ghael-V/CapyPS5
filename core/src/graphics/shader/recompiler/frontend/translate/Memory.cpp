@@ -1019,7 +1019,8 @@ void Translator::EmitMemory(const Decoder::Instruction& inst) {
 				return WriteU32Pair(inst.dst,
 				                    ExtractU64(IR::U64(ir.Emit(IR::ValueOpcode::ReadRealtimeClock))));
 			}
-			// Without a device clock the constant placeholder stays (upstream fails the shader).
+			// Without a shader clock (device, or subgroup: HostFeatures::subgroup_clock) the constant
+			// placeholder stays (upstream fails the shader).
 			static std::atomic_flag warned = ATOMIC_FLAG_INIT;
 			if (!warned.test_and_set(std::memory_order_relaxed)) {
 				Log::WriteToConsoleAndLog(

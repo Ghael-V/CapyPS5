@@ -598,11 +598,21 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	graphics.shader_image_int64_atomics_enabled = image_atomic_int64.shaderImageInt64Atomics;
 	// S_MEMREALTIME reads the device clock, which ticks at timestampPeriod nanoseconds.
 	const bool device_clock = shader_clock_extension && shader_clock.shaderDeviceClock == VK_TRUE;
+	// Without a device clock, S_MEMREALTIME reads the subgroup clock (KytyPS5 pull request #2666):
+	// the constant it kept otherwise never advances, so a GPU loop waiting on it never ends.
+	// `debug.capy.subgroup_clock 0` (read at device creation) keeps the constant.
+	static Common::DebugFlags::CachedValue subgroup_clock_flag("debug.capy.subgroup_clock", 1);
+	const bool subgroup_clock = !device_clock && shader_clock_extension &&
+	                            shader_clock.shaderSubgroupClock == VK_TRUE &&
+	                            subgroup_clock_flag.Get() != 0;
+	ShaderRecompiler::g_host_features.subgroup_clock = subgroup_clock;
 	ShaderRecompiler::g_host_features.device_clock_period_ps =
-	    device_clock ? static_cast<uint32_t>(
-	                       std::lround(graphics.physical_device_properties.limits.timestampPeriod * 1000.0f))
-	                 : 0u;
-	LOGF("Vulkan shader device clock: %s\n", device_clock ? "true" : "false");
+	    device_clock || subgroup_clock
+	        ? static_cast<uint32_t>(
+	              std::lround(graphics.physical_device_properties.limits.timestampPeriod * 1000.0f))
+	        : 0u;
+	LOGF("Vulkan shader device clock: %s, subgroup clock for S_MEMREALTIME: %s\n",
+	     device_clock ? "true" : "false", subgroup_clock ? "true" : "false");
 	// Read once here: shaders and texture views must agree on how 1D images are hosted.
 	static Common::DebugFlags::CachedValue host_1d_as_2d("debug.capy.host_1d_as_2d", 1);
 	ShaderRecompiler::g_host_features.one_dimensional_as_2d = host_1d_as_2d.Get() != 0;
@@ -907,7 +917,9 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 		create_info.pNext = &maintenance8;
 	}
 	if (ShaderRecompiler::g_host_features.device_clock_period_ps != 0u) {
-		shader_clock.shaderSubgroupClock = VK_FALSE;
+		// Only the clock S_MEMREALTIME reads (the query left shaderDeviceClock false without one).
+		shader_clock.shaderSubgroupClock =
+		    ShaderRecompiler::g_host_features.subgroup_clock ? VK_TRUE : VK_FALSE;
 		shader_clock.pNext               = const_cast<void*>(create_info.pNext);
 		create_info.pNext                = &shader_clock;
 	}

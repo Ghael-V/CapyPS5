@@ -28,6 +28,9 @@ struct HostFeatures {
 	// OpReadClockKHR Device tick in picoseconds (VK_KHR_shader_clock shaderDeviceClock); 0 without
 	// it, and S_MEMREALTIME then keeps a constant.
 	uint32_t device_clock_period_ps = 0;
+	// The device has shaderSubgroupClock but no shaderDeviceClock: S_MEMREALTIME reads the
+	// Subgroup-scope clock, assumed to tick at the same period (KytyPS5 pull request #2666).
+	bool subgroup_clock = false;
 	// shaderResourceMinLod: image_sample _cl variants clamp their LOD with MinLod.
 	bool min_lod = false;
 	// shaderFloat64. Without it (the stock Adreno driver) F64 values live in shaders as F32 and
