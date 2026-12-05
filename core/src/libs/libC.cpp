@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 CapyPS5 Project
 // SPDX-FileCopyrightText: Copyright KytyPS5 contributors; based on Kyty, Copyright (c) 2021 InoriRus (MIT)
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project (character tables, GPL-2.0-or-later)
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "common/abi.h"
@@ -21,6 +22,7 @@
 #include "loader/symbolDatabase.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cinttypes>
@@ -743,6 +745,105 @@ namespace LibcInternal {
 LIB_VERSION("LibcInternal", 1, "LibcInternal", 1, 1);
 
 static uint32_t g_need_flag = 1;
+
+namespace Ctype {
+
+// The retail libc keeps its character tables for the "C" locale as arrays of 257 shorts. The
+// first entry belongs to EOF (-1) and entry c + 1 belongs to the byte c, so the pointers returned
+// to the guest point at the entry for 0 and can be indexed with any value in the range [-1, 255].
+constexpr size_t TableSize = 257;
+
+// Bits used by the ctype table, taken from the table in libSceLibcInternal.
+constexpr int16_t FlagXDigit = 0x001; // 0-9, A-F, a-f
+constexpr int16_t FlagUpper = 0x002;  // A-Z
+constexpr int16_t FlagSpace = 0x004;  // ' '
+constexpr int16_t FlagPunct = 0x008;  // printable characters that are neither alphanumeric nor ' '
+constexpr int16_t FlagLower = 0x010;  // a-z
+constexpr int16_t FlagDigit = 0x020;  // 0-9
+constexpr int16_t FlagCtrlWs = 0x040; // \t, \n, \v, \f, \r
+constexpr int16_t FlagCtrl = 0x080;   // 0x00-0x1f, 0x7f
+constexpr int16_t FlagTab = 0x400;    // \t only
+
+constexpr bool IsDigit(int c) {
+	return c >= '0' && c <= '9';
+}
+
+constexpr bool IsUpper(int c) {
+	return c >= 'A' && c <= 'Z';
+}
+
+constexpr bool IsLower(int c) {
+	return c >= 'a' && c <= 'z';
+}
+
+constexpr std::array<int16_t, TableSize> MakeCtypeTable() {
+	std::array<int16_t, TableSize> table{}; // EOF stays 0
+	for (int c = 0; c < 256; c++) {
+		int16_t flags = 0;
+		if (c < 0x20 || c == 0x7f) {
+			flags |= FlagCtrl;
+		}
+		if (c >= '\t' && c <= '\r') {
+			flags |= FlagCtrlWs;
+		}
+		if (c == '\t') {
+			flags |= FlagTab;
+		}
+		if (c == ' ') {
+			flags |= FlagSpace;
+		}
+		if (IsDigit(c)) {
+			flags |= FlagDigit | FlagXDigit;
+		}
+		if (IsUpper(c)) {
+			flags |= FlagUpper;
+		}
+		if (IsLower(c)) {
+			flags |= FlagLower;
+		}
+		if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
+			flags |= FlagXDigit;
+		}
+		if (c > ' ' && c < 0x7f && !IsDigit(c) && !IsUpper(c) && !IsLower(c)) {
+			flags |= FlagPunct;
+		}
+		table[c + 1] = flags;
+	}
+	return table;
+}
+
+constexpr std::array<int16_t, TableSize> MakeCaseTable(bool to_upper) {
+	std::array<int16_t, TableSize> table{};
+	table[0] = -1; // EOF maps to EOF
+	for (int c = 0; c < 256; c++) {
+		int mapped = c;
+		if (to_upper && IsLower(c)) {
+			mapped = c - 'a' + 'A';
+		} else if (!to_upper && IsUpper(c)) {
+			mapped = c - 'A' + 'a';
+		}
+		table[c + 1] = static_cast<int16_t>(mapped);
+	}
+	return table;
+}
+
+constexpr std::array<int16_t, TableSize> CtypeTable = MakeCtypeTable();
+constexpr std::array<int16_t, TableSize> ToLowerTable = MakeCaseTable(false);
+constexpr std::array<int16_t, TableSize> ToUpperTable = MakeCaseTable(true);
+
+static const int16_t* KYTY_SYSV_ABI Getpctype() {
+	return &CtypeTable[1];
+}
+
+static const int16_t* KYTY_SYSV_ABI Getptolower() {
+	return &ToLowerTable[1];
+}
+
+static const int16_t* KYTY_SYSV_ABI Getptoupper() {
+	return &ToUpperTable[1];
+}
+
+} // namespace Ctype
 
 int KYTY_SYSV_ABI vprintf(const char* str, VaList* c) {
 	PRINT_NAME();
@@ -1621,6 +1722,9 @@ LIB_DEFINE(InitLibcInternal_1) {
 	LIB_OBJECT("ZT4ODD2Ts9o", &LibcInternal::g_need_flag);
 	LIB_OBJECT("2sWzhYqFH4E", stdout);
 
+	LIB_FUNC("sUP1hBaouOw", LibcInternal::Ctype::Getpctype);
+	LIB_FUNC("1uJgoVq3bQU", LibcInternal::Ctype::Getptolower);
+	LIB_FUNC("rcQCUr0EaRU", LibcInternal::Ctype::Getptoupper);
 	LIB_FUNC("GMpvxPFW924", LibcInternal::vprintf);
 	LIB_FUNC("MUjC4lbHrK4", LibcInternal::fflush);
 	LIB_FUNC("8zTFvBIAIN8", LibcInternal::memset);
