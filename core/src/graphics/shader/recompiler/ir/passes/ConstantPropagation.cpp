@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
@@ -117,15 +118,30 @@ public:
 		bool queued = false;
 	};
 
-	void Register(Block::iterator instruction) {
-		Queue(locations.emplace(&*instruction, Location {instruction}).first->second);
+	void Reserve(size_t count) {
+		locations.reserve(count);
+		size_t size = MinSlots;
+		while (size < 2u * count)
+			size *= 2u;
+		Rehash(size);
 	}
 
-	void Queue(Location& location) {
+	void Register(Block::iterator instruction) { Queue(Insert(&*instruction, instruction)); }
+
+	void Queue(uint32_t index) {
+		auto& location = locations[index];
 		if (!location.queued) {
 			location.queued = true;
-			pending.push_back(&location);
+			pending.push_back(index);
 		}
+	}
+
+	Location& At(uint32_t index) { return locations[index]; }
+
+	Location& At(const Inst* inst) {
+		const auto index = Find(inst);
+		if (index == None) EXIT("constant propagation: instruction has no location");
+		return locations[index];
 	}
 
 	void QueueUsers(const std::vector<Use>& users) {
@@ -138,9 +154,9 @@ public:
 		// the drain left nothing queued, so a queued instruction was visited here.
 		for (size_t i = 0; i < affected.size(); ++i) {
 			auto* inst = affected[i];
-			const auto found = locations.find(inst);
-			if (found == locations.end() || found->second.queued) continue;
-			Queue(found->second);
+			const auto index = Find(inst);
+			if (index == None || locations[index].queued) continue;
+			Queue(index);
 			for (const auto& use: inst->Uses()) affected.push_back(use.user);
 		}
 		affected.clear();
@@ -153,12 +169,56 @@ public:
 		return result;
 	}
 
-	std::unordered_map<Inst*, Location> locations;
-	std::vector<Location*>              pending; // Map nodes keep their addresses across rehashes.
+	// Queues an instruction that has a location; others are ignored.
+	void QueueTracked(const Inst* inst) {
+		if (const auto index = Find(inst); index != None) Queue(index);
+	}
+
+	std::vector<uint32_t>     pending;
 	std::unordered_set<Inst*> lowered_ancillary;
 
 private:
-	std::vector<Inst*> affected;
+	using Slot = std::pair<const Inst*, uint32_t>;
+
+	static constexpr uint32_t None     = UINT32_MAX;
+	static constexpr size_t   MinSlots = 16;
+
+	size_t Probe(const Inst* inst) const {
+		const auto mask = slots.size() - 1u;
+		const auto hash =
+		    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(inst)) * 0x9E3779B97F4A7C15ull;
+		auto at = static_cast<size_t>(hash >> 32u) & mask;
+		while (slots[at].first != nullptr && slots[at].first != inst)
+			at = (at + 1u) & mask;
+		return at;
+	}
+
+	uint32_t Find(const Inst* inst) const {
+		if (slots.empty()) return None;
+		const auto& slot = slots[Probe(inst)];
+		return slot.first == inst ? slot.second : None;
+	}
+
+	uint32_t Insert(const Inst* inst, Block::iterator instruction) {
+		if (2u * (locations.size() + 1u) > slots.size())
+			Rehash(std::max(MinSlots, 2u * slots.size()));
+		auto& slot = slots[Probe(inst)];
+		if (slot.first == nullptr) {
+			slot = {inst, static_cast<uint32_t>(locations.size())};
+			locations.push_back({instruction});
+		}
+		return slot.second;
+	}
+
+	void Rehash(size_t size) {
+		const auto old = std::exchange(slots, std::vector<Slot>(size, Slot {nullptr, None}));
+		for (const auto& slot: old)
+			if (slot.first != nullptr) slots[Probe(slot.first)] = slot;
+	}
+
+	std::vector<Location> locations;
+	std::vector<Slot>     slots;
+	std::vector<Inst*>    affected;
 };
 
 template <typename Function>
@@ -1085,7 +1145,7 @@ private:
 		if (const auto found = m_values.find(source); found != m_values.end()) return found->second.Resolve();
 		if (const auto predicate = BallotPredicate(*source); !predicate.IsEmpty()) return predicate;
 		auto* block = source->Parent();
-		const auto where = m_worklist.locations.at(source).instruction;
+		const auto where  = m_worklist.At(source).instruction;
 		const auto op = source->GetOpcode() == ValueOpcode::BitwiseAnd32 ? ValueOpcode::LogicalAnd
 		              : source->GetOpcode() == ValueOpcode::BitwiseOr32 ? ValueOpcode::LogicalOr
 		              : source->GetOpcode() == ValueOpcode::BitwiseNot32 ? ValueOpcode::LogicalNot
@@ -1231,7 +1291,7 @@ void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
 	LaneMaskProjection mask_projection(worklist);
 	size_t instruction_count = 0;
 	for (const auto* block: blocks) instruction_count += block->Instructions().size();
-	worklist.locations.reserve(instruction_count);
+	worklist.Reserve(instruction_count);
 	for (auto* block: blocks)
 		for (auto inst = block->begin(); inst != block->end(); ++inst) worklist.Register(inst);
 	std::vector<Use> users;
@@ -1239,22 +1299,23 @@ void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
 	const auto drain = [&] {
 		do {
 			for (size_t i = 0; i < worklist.pending.size(); ++i) {
-				auto& location    = *worklist.pending[i];
-				location.queued = false;
-				auto*      inst   = &*location.instruction;
+				const auto index          = worklist.pending[i];
+				const auto instruction    = worklist.At(index).instruction;
+				worklist.At(index).queued = false;
+				auto*      inst           = &*instruction;
 				const auto opcode = inst->GetOpcode();
 				if (opcode == ValueOpcode::Identity || opcode == ValueOpcode::Void) continue;
 				users.assign(inst->Uses().begin(), inst->Uses().end());
 				operands.clear();
 				for (size_t arg = 0; arg < inst->NumArgs(); ++arg) operands.push_back(inst->Arg(arg));
 				mask_projection.Fold(*inst, wave_size);
-				FoldInstruction(*inst->Parent(), location.instruction, worklist);
+				FoldInstruction(*inst->Parent(), instruction, worklist);
 				bool changed = opcode != inst->GetOpcode() || operands.size() != inst->NumArgs();
 				for (size_t arg = 0; !changed && arg < operands.size(); ++arg)
 					changed = operands[arg] != inst->Arg(arg);
 				if (changed) {
 					worklist.QueueUsers(users);
-					worklist.Queue(location);
+					worklist.Queue(index);
 				}
 			}
 			worklist.pending.clear();
@@ -1267,8 +1328,7 @@ void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
 		// Fold the selects and predicates the pruned comparisons fed.
 		for (auto* block: blocks)
 			for (auto& inst: *block)
-				if (const auto found = worklist.locations.find(&inst); found != worklist.locations.end())
-					worklist.Queue(found->second);
+				worklist.QueueTracked(&inst);
 		drain();
 	}
 	// Normalize retained PHI/select values only after every supported field read has
