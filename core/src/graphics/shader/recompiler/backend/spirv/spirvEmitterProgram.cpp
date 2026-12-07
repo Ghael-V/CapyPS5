@@ -474,9 +474,12 @@ void EmitBlock(ValueEmitContext& ctx, const IR::Block* block, EmitInstruction&& 
 		for (uint32_t half = 0; half < ctx.state.lane_count; half++) {
 			auto& lane          = half == 0 ? ctx : *ctx.other_half;
 			ctx.state.lane_half = half;
+			// Ordered-count turns belong to the host subgroup (the whole guest wave): once.
 			if (half == 0 || (inst.GetOpcode() != IR::ValueOpcode::Barrier &&
 			                  inst.GetOpcode() != IR::ValueOpcode::StoreCompletion &&
-			                  inst.GetOpcode() != IR::ValueOpcode::MeshAllocate)) {
+			                  inst.GetOpcode() != IR::ValueOpcode::MeshAllocate &&
+			                  inst.GetOpcode() != IR::ValueOpcode::OrderedCountAcquire &&
+			                  inst.GetOpcode() != IR::ValueOpcode::OrderedCountRelease)) {
 				emit_instruction(lane, inst);
 			}
 		}
@@ -806,6 +809,12 @@ void EmitProgram(EmitterState& state) {
 		state.pixel_valid_mask_variable = state.builder.AllocateId();
 		state.builder.AddName(state.pixel_valid_mask_variable, "pixel_valid_mask_active");
 	}
+	if (state.program.info.ordered_count) {
+		state.ordered_slot_variable    = state.builder.AllocateId();
+		state.ordered_holding_variable = state.builder.AllocateId();
+		state.builder.AddName(state.ordered_slot_variable, "ordered_count_slot");
+		state.builder.AddName(state.ordered_holding_variable, "ordered_count_holding");
+	}
 	for (const auto* block: program.blocks) {
 		// Re-emission may use a different host subgroup width and ID allocation order.
 		for (const auto& inst: *block) {
@@ -897,6 +906,13 @@ void EmitProgram(EmitterState& state) {
 		                          TypePointer(state, spv::StorageClassFunction, TypeU32(state)),
 		                          state.pixel_valid_mask_variable, spv::StorageClassFunction);
 	}
+	for (const auto variable: {state.ordered_slot_variable, state.ordered_holding_variable}) {
+		if (variable != 0) {
+			state.builder.AddFunction(spv::OpVariable,
+			                          TypePointer(state, spv::StorageClassFunction, TypeU32(state)),
+			                          variable, spv::StorageClassFunction);
+		}
+	}
 	for (uint32_t half = 0; half < state.lane_count; half++) {
 		auto& lane = half == 0 ? ctx : high;
 		if (state.program.dispatcher_fallback) {
@@ -922,6 +938,9 @@ void EmitProgram(EmitterState& state) {
 		state.gds_length = state.builder.AllocateId();
 		state.builder.AddFunction(spv::OpArrayLength, TypeU32(state), state.gds_length,
 		                          state.gds_variable, 0);
+	}
+	if (state.program.info.ordered_count) {
+		InitializeOrderedCount(state);
 	}
 	if (state.pixel_valid_mask_variable != 0) {
 		state.builder.AddFunction(spv::OpStore, state.pixel_valid_mask_variable,

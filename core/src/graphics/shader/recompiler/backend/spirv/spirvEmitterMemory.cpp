@@ -8,6 +8,7 @@
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 #include "graphics/shader/recompiler/HostFeatures.h"
+#include "graphics/shader/recompiler/OrderedCount.h"
 
 #include <algorithm>
 #include <bit>
@@ -1739,6 +1740,201 @@ uint32_t EmitAppendConsume(ValueEmitContext& ctx, const IR::Inst& inst) {
 		return value;
 	});
 	return EmitSubgroupShuffle(state, TypeU32(state), atomic, source_lane);
+}
+
+// Wave-ordered DS_ORDERED_COUNT (OrderedCount.h). Everything below runs once per host subgroup
+// (EmitBlock skips the second lane half), in the subgroup's uniform control flow: loop conditions
+// come from subgroupBroadcastFirst, so no lane ever waits for another lane of its own subgroup.
+namespace {
+
+// A dword of the ordered-count region past the guest's GDS; `dword` is a SPIR-V id.
+uint32_t OrderedCountPointer(EmitterState& state, uint32_t dword) {
+	const auto index =
+	    EmitAddU32(state, dword, ConstantU32(state, OrderedCount::RegionOffset / 4u));
+	const auto pointer = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpAccessChain, TypeStorageBufferElementPointer(state), pointer,
+	                          state.gds_variable, ConstantU32(state, 0), index);
+	return pointer;
+}
+
+// The turn counter of the wave's current slot (the last slot is reused past CounterCount).
+uint32_t OrderedCountCounterPointer(EmitterState& state) {
+	const auto slot = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeU32(state), slot, state.ordered_slot_variable);
+	const auto clamped = EmitGlsl<GLSLstd450UMin, IR::Type::U32>(
+	    state, slot, ConstantU32(state, OrderedCount::CounterCount - 1u));
+	return OrderedCountPointer(
+	    state, EmitAddU32(state,
+	                      EmitBinaryU32(state, spv::OpIMul, clamped,
+	                                    ConstantU32(state, OrderedCount::CounterStride)),
+	                      ConstantU32(state, OrderedCount::CounterDword)));
+}
+
+uint32_t OrderedCountBroadcastFirst(EmitterState& state, uint32_t value) {
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformBroadcastFirst, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), value);
+	return result;
+}
+
+uint32_t OrderedCountElect(EmitterState& state) {
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformElect, TypeBool(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup));
+	return result;
+}
+
+uint32_t OrderedCountAtomicLoad(EmitterState& state, uint32_t pointer, uint32_t semantics) {
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpAtomicLoad, TypeU32(state), result, pointer,
+	                          ConstantU32(state, spv::ScopeDevice), ConstantU32(state, semantics));
+	return result;
+}
+
+bool OrderedCountActive(EmitterState& state) {
+	return state.program.info.ordered_count && state.ordered_enabled != 0 &&
+	       state.ordered_enabled != ConstantBool(state, false);
+}
+
+} // namespace
+
+void InitializeOrderedCount(EmitterState& state) {
+	const auto zero = ConstantU32(state, 0);
+	state.ordered_enabled = ConstantBool(state, false);
+	state.ordered_ordinal = zero;
+	if (state.ordered_slot_variable == 0 || state.ordered_holding_variable == 0) {
+		return;
+	}
+	state.builder.AddFunction(spv::OpStore, state.ordered_slot_variable, zero);
+	state.builder.AddFunction(spv::OpStore, state.ordered_holding_variable, zero);
+	const auto* cs = ShaderWorkgroupInput(state.program.stage, state.input_info);
+	if (state.program.stage != ShaderType::Compute || cs == nullptr || state.gds_variable == 0 ||
+	    state.gds_length == 0 || state.single_lane || state.ordered_subgroup_size_variable == 0) {
+		return;
+	}
+	const auto wave_size = state.program.wave_size;
+	const auto threads   = std::max(cs->threads_num[0], 1u) * std::max(cs->threads_num[1], 1u) *
+	                       std::max(cs->threads_num[2], 1u);
+	const auto waves     = (threads + wave_size - 1u) / wave_size;
+	// The region exists only when BufferCache made the GDS buffer larger (switch on at start-up).
+	const auto present = Binary(
+	    state, spv::OpUGreaterThanEqual, TypeBool(state), state.gds_length,
+	    ConstantU32(state, (OrderedCount::RegionOffset + OrderedCount::RegionBytes) / 4u));
+	// One host subgroup must be exactly one guest wave (lane_count 2: 32 invocations of two lanes).
+	const auto subgroup_size = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeU32(state), subgroup_size,
+	                          state.ordered_subgroup_size_variable);
+	const auto one_wave =
+	    Binary(state, spv::OpIEqual, TypeBool(state), subgroup_size,
+	           ConstantU32(state, wave_size / std::max(state.lane_count, 1u)));
+	state.ordered_enabled = AndCondition(state, present, one_wave);
+	// ORDERED_APPEND_MODE per workgroup (set by the renderer): one turn per workgroup. Without the
+	// region this reads guest GDS dword 0, which is then unused.
+	const auto flag = state.builder.AllocateId();
+	state.builder.AddFunction(
+	    spv::OpLoad, TypeU32(state), flag,
+	    OrderedCountPointer(state, Select(state, TypeU32(state), present,
+	                                      ConstantU32(state, OrderedCount::PerGroupDword),
+	                                      ConstantU32(state, 0u - OrderedCount::RegionOffset / 4u))));
+	const auto per_group = Binary(state, spv::OpINotEqual, TypeBool(state), flag, zero);
+	const auto group = [&](uint32_t axis) {
+		return EmitInputComponentU32(state, IR::StageInputKind::WorkgroupId, axis);
+	};
+	const auto groups = [&](uint32_t axis) {
+		return EmitInputComponentU32(state, IR::StageInputKind::NumWorkgroups, axis);
+	};
+	const auto row    = EmitAddU32(state, group(1), EmitBinaryU32(state, spv::OpIMul, group(2), groups(1)));
+	const auto linear = EmitAddU32(state, group(0), EmitBinaryU32(state, spv::OpIMul, row, groups(0)));
+	const auto wave   = EmitBinaryU32(state, spv::OpUDiv, EmitLocalInvocationIndex(state),
+	                                  ConstantU32(state, wave_size));
+	const auto per_wave =
+	    EmitAddU32(state, EmitBinaryU32(state, spv::OpIMul, linear, ConstantU32(state, waves)), wave);
+	state.ordered_ordinal = OrderedCountBroadcastFirst(
+	    state, Select(state, TypeU32(state), per_group, linear, per_wave));
+}
+
+void EmitOrderedCountAcquire(EmitterState& state) {
+	if (!OrderedCountActive(state)) {
+		return;
+	}
+	const auto holding = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeU32(state), holding, state.ordered_holding_variable);
+	// A wave that kept its turn (wave_release 0 last time) does not wait again.
+	const auto wait = AndCondition(state, state.ordered_enabled,
+	                               Binary(state, spv::OpIEqual, TypeBool(state), holding,
+	                                      ConstantU32(state, 0)));
+	EmitIfCondition(state, wait, [&]() {
+		const auto counter   = OrderedCountCounterPointer(state);
+		const auto bypass    = OrderedCountPointer(state, ConstantU32(state, OrderedCount::BypassDword));
+		const auto preheader = state.builder.AllocateId();
+		const auto header    = state.builder.AllocateId();
+		const auto cont      = state.builder.AllocateId();
+		const auto merge     = state.builder.AllocateId();
+		const auto iteration = state.builder.AllocateId();
+		const auto next      = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpBranch, preheader);
+		EmitLabel(state, preheader);
+		state.builder.AddFunction(spv::OpBranch, header);
+		EmitLabel(state, header);
+		state.builder.AddFunction(spv::OpPhi, TypeU32(state), iteration, ConstantU32(state, 0),
+		                          preheader, next, cont);
+		const auto acquire = static_cast<uint32_t>(spv::MemorySemanticsAcquireMask) |
+		                     static_cast<uint32_t>(spv::MemorySemanticsUniformMemoryMask);
+		const auto turn    = OrderedCountBroadcastFirst(state, OrderedCountAtomicLoad(state, counter, acquire));
+		const auto skip    = OrderedCountBroadcastFirst(
+		    state, OrderedCountAtomicLoad(state, bypass, spv::MemorySemanticsMaskNone));
+		const auto ready    = Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), turn,
+		                             state.ordered_ordinal);
+		const auto bypassed = Binary(state, spv::OpINotEqual, TypeBool(state), skip,
+		                             ConstantU32(state, 0));
+		const auto expired  = Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), iteration,
+		                             ConstantU32(state, OrderedCount::MaxSpinIterations));
+		const auto stop = Binary(state, spv::OpLogicalOr, TypeBool(state), ready,
+		                         Binary(state, spv::OpLogicalOr, TypeBool(state), bypassed, expired));
+		state.builder.AddFunction(spv::OpLoopMerge, merge, cont, spv::LoopControlMaskNone);
+		state.builder.AddFunction(spv::OpBranchConditional, stop, merge, cont);
+		EmitLabel(state, cont);
+		state.builder.AddFunction(spv::OpIAdd, TypeU32(state), next, iteration, ConstantU32(state, 1));
+		state.builder.AddFunction(spv::OpBranch, header);
+		EmitLabel(state, merge);
+		// Out of patience: a predecessor may never come (not launched, or it never reaches its
+		// DS_ORDERED_COUNT). Let the whole dispatch fall back to the approximation.
+		const auto timed_out = Unary(state, spv::OpLogicalNot, TypeBool(state),
+		                             Binary(state, spv::OpLogicalOr, TypeBool(state), ready, bypassed));
+		EmitIfCondition(state, AndCondition(state, timed_out, OrderedCountElect(state)), [&]() {
+			state.builder.AddFunction(spv::OpAtomicStore, bypass, ConstantU32(state, spv::ScopeDevice),
+			                          ConstantU32(state, spv::MemorySemanticsMaskNone),
+			                          ConstantU32(state, 1));
+		});
+	});
+}
+
+void EmitOrderedCountRelease(EmitterState& state, IR::Value release) {
+	if (!OrderedCountActive(state)) {
+		return;
+	}
+	const bool releases = !release.IsImmediate() || release.U1();
+	EmitIfCondition(state, state.ordered_enabled, [&]() {
+		if (!releases) {
+			state.builder.AddFunction(spv::OpStore, state.ordered_holding_variable, ConstantU32(state, 1));
+			return;
+		}
+		const auto counter = OrderedCountCounterPointer(state);
+		EmitIfCondition(state, OrderedCountElect(state), [&]() {
+			// A maximum: a wave that timed out and went ahead never moves the turn back.
+			const auto old = state.builder.AllocateId();
+			state.builder.AddFunction(
+			    spv::OpAtomicUMax, TypeU32(state), old, counter, ConstantU32(state, spv::ScopeDevice),
+			    ConstantU32(state, static_cast<uint32_t>(spv::MemorySemanticsReleaseMask) |
+			                           static_cast<uint32_t>(spv::MemorySemanticsUniformMemoryMask)),
+			    EmitAddU32(state, state.ordered_ordinal, ConstantU32(state, 1)));
+		});
+		const auto slot = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeU32(state), slot, state.ordered_slot_variable);
+		state.builder.AddFunction(spv::OpStore, state.ordered_slot_variable,
+		                          EmitAddU32(state, slot, ConstantU32(state, 1)));
+		state.builder.AddFunction(spv::OpStore, state.ordered_holding_variable, ConstantU32(state, 0));
+	});
 }
 
 uint32_t EmitReadConst(ValueEmitContext& ctx, const IR::Inst& inst) {

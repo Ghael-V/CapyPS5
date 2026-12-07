@@ -359,3 +359,7 @@ VALUE_OPCODE(Sendmsg, Void)
 VALUE_OPCODE(TtraceData, Void)
 VALUE_OPCODE(InstPrefetch, Void)
 VALUE_OPCODE(SelectU32, U32, U1, U32, U32)
+// Wave-ordered DS_ORDERED_COUNT (OrderedCount.h): wait for the wave's turn before the GDS atomic,
+// then pass it on (argument: wave_release) or keep it.
+VALUE_OPCODE(OrderedCountAcquire, Void)
+VALUE_OPCODE(OrderedCountRelease, Void, U1)

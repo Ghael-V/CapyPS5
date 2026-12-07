@@ -627,6 +627,17 @@ void Visit(Program& program, ShaderStageInputInfo input_info, InputUsage& inputs
 		case ValueOpcode::ImageGatherRaw:
 			info.image_gather_extended = true;
 			break;
+		case ValueOpcode::OrderedCountAcquire:
+			if (program.stage != ShaderType::Compute) {
+				return Fail("ordered count waits are only valid in compute shaders");
+			}
+			// The wave ordinal is derived from the workgroup id and the invocation index; the
+			// turn is waited for with subgroup broadcasts (see OrderedCount.h).
+			info.ordered_count   = true;
+			info.subgroup_ballot = true;
+			inputs.AddBuiltin(StageInputKind::WorkgroupId);
+			inputs.AddBuiltin(StageInputKind::LocalInvocationIndex);
+			break;
 		default: break;
 	}
 }
@@ -649,7 +660,8 @@ void CollectShaderInfo(Program& program, ShaderStageInputInfo input_info) {
 	info.bvh = info.subgroup_ballot = info.subgroup_barrier = info.subgroup_shuffle = info.helper_invocation =
 	    info.subgroup_local_invocation_id = info.compute_derivatives = info.image_gather_extended =
 	    info.function_lds = info.function_scratch = info.pixel_valid_mask = info.buffer_int64_atomics =
-	    info.buffer_u8 = info.buffer_u16 = info.shared_int64_atomics = info.coherent_buffers = info.float64 = false;
+	    info.buffer_u8 = info.buffer_u16 = info.shared_int64_atomics = info.coherent_buffers = info.float64 =
+	    info.ordered_count = false;
 	info.function_lds_dwords = 0;
 	InputUsage inputs;
 	for (const auto* block: program.blocks) {

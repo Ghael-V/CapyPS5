@@ -6,6 +6,7 @@
 #include "common/debugFlags.h"
 #include "common/logging/log.h"
 #include "graphics/shader/recompiler/HostFeatures.h"
+#include "graphics/shader/recompiler/OrderedCount.h"
 #include "graphics/shader/recompiler/frontend/translate/Translator.h"
 #include "graphics/shader/recompiler/frontend/decode/ImageOps.h"
 
@@ -943,8 +944,14 @@ void Translator::DS_SWIZZLE_B32(const Decoder::Instruction& inst) {
 }
 
 void Translator::DS_ORDERED_COUNT(const Decoder::Instruction& inst) {
-	// Approximate ordered counting with one GDS atomic per wave. Wave-launch ordering and
-	// release/done synchronization are not emulated.
+	// One GDS atomic per wave. By default waves do it in any order (an approximation); with
+	// `debug.capy.ordered_count` compute waves wait for their turn in wave order around the same
+	// atomic (OrderedCount.h). OFFSET1 bits 3:2 are the wave's shader type (0: compute).
+	const bool ordered = program.stage == ShaderType::Compute &&
+	                     ((inst.secondary_offset >> 2u) & 3u) == 0u && OrderedCount::Mode() != 0;
+	if (ordered) {
+		ir.Emit(IR::ValueOpcode::OrderedCountAcquire);
+	}
 	const auto memory = MemoryInfoFromDecoded(inst);
 	const auto m0 = ir.GetM0();
 	auto address = ir.BitwiseAnd(ir.ShiftRightLogical(m0, IR::U32(IR::Value(16u))),
@@ -977,6 +984,12 @@ void Translator::DS_ORDERED_COUNT(const Decoder::Instruction& inst) {
 	} else {
 		result = IR::U32(ir.Emit(IR::ValueOpcode::SharedAtomicIAdd32,
 		                        {address, value, is_first}, flags));
+	}
+	if (ordered) {
+		// OFFSET1 bit 0 is wave_release: pass the turn to the next wave, or keep it for a further
+		// DS_ORDERED_COUNT of this wave.
+		ir.Emit(IR::ValueOpcode::OrderedCountRelease,
+		        {IR::Value((inst.secondary_offset & 1u) != 0u)});
 	}
 	// DS_ORDERED_COUNT writes every destination lane, regardless of EXEC.
 	ir.SetVectorReg(static_cast<IR::VectorReg>(inst.dst.reg),

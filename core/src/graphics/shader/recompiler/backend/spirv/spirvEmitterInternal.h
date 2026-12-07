@@ -143,6 +143,14 @@ struct EmitterState {
 	uint32_t                                         bvh_intersect_function  = 0;
 	uint32_t                                         gds_variable            = 0;
 	uint32_t                                         gds_length              = 0;
+	// Wave-ordered DS_ORDERED_COUNT (OrderedCount.h): Function variables with the wave's counter
+	// slot and whether it holds its turn, gl_SubgroupSize, and the values computed at entry: the
+	// wave's ordinal and whether waits are possible at all.
+	uint32_t                                         ordered_slot_variable   = 0;
+	uint32_t                                         ordered_holding_variable = 0;
+	uint32_t                                         ordered_subgroup_size_variable = 0;
+	uint32_t                                         ordered_ordinal         = 0;
+	uint32_t                                         ordered_enabled         = 0;
 	uint32_t                                         push_constant_variable  = 0;
 	uint32_t                                         shader_data_storage_variable = 0;
 	uint32_t                                         flattened_srt_variable  = 0;
@@ -579,6 +587,8 @@ void FlushBdaFault(EmitterState& state);
 void DefineIndirectBufferLoads(ValueEmitContext& ctx);
 void DefineBvhIntersect(EmitterState& state);
 uint32_t GetBdaPointer(EmitterState& state, uint32_t address);
+// Wave-ordered DS_ORDERED_COUNT: the entry-block part (counter slot, ordinal, enabled).
+void InitializeOrderedCount(EmitterState& state);
 
 // These templates accept local lambdas from several emitter translation units.
 template <typename Fn>

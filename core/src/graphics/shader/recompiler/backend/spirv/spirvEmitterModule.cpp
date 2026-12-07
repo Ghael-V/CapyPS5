@@ -497,6 +497,12 @@ void DefineInputs(EmitterState& state) {
 	    ProgramHasLoops(state.program)) {
 		add_builtin(IR::StageInputKind::NumWorkgroups, 3, "gl_NumWorkGroups");
 	}
+	if (state.program.stage == ShaderType::Compute && state.program.info.ordered_count) {
+		// The wave ordinal of wave-ordered DS_ORDERED_COUNT (InitializeOrderedCount).
+		add_builtin(IR::StageInputKind::WorkgroupId, 3, "gl_WorkGroupID");
+		add_builtin(IR::StageInputKind::NumWorkgroups, 3, "gl_NumWorkGroups");
+		add_builtin(IR::StageInputKind::LocalInvocationIndex, 1, "gl_LocalInvocationIndex");
+	}
 	if (state.lane_count == 2) {
 		add_builtin(IR::StageInputKind::LocalInvocationIndex, 1, "gl_LocalInvocationIndex");
 		if (std::ranges::any_of(state.inputs, [](const InputBinding& input) {
@@ -598,6 +604,14 @@ void DefineInputs(EmitterState& state) {
 		state.helper_invocation_variable = variable;
 		state.builder.AddAnnotation(spv::OpDecorate, variable, spv::DecorationBuiltIn,
 		                            spv::BuiltInHelperInvocation);
+	}
+	if (state.program.stage == ShaderType::Compute && state.program.info.ordered_count) {
+		// Wave-ordered DS_ORDERED_COUNT waits only when one host subgroup is one guest wave.
+		const auto variable = DefineInterfaceVariable(state, TypeU32(state), spv::StorageClassInput,
+		                                              "gl_SubgroupSize");
+		state.ordered_subgroup_size_variable = variable;
+		state.builder.AddAnnotation(spv::OpDecorate, variable, spv::DecorationBuiltIn,
+		                            spv::BuiltInSubgroupSize);
 	}
 }
 

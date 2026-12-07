@@ -613,6 +613,9 @@ struct ShaderInfo {
 	bool                            shared_int64_atomics          = false;
 	bool                            coherent_buffers              = false;
 	bool                            float64                       = false;
+	// Wave-ordered DS_ORDERED_COUNT (OrderedCount.h): the renderer resets its turn counters before
+	// each dispatch.
+	bool                            ordered_count                 = false;
 
 	bool operator==(const ShaderInfo& other) const = default;
 };
