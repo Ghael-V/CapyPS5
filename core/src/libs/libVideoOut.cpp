@@ -57,6 +57,10 @@ LIB_DEFINE(InitVideoOut_1) {
 	LIB_FUNC("pv9CI5VC+R0", VideoOut::VideoOutAdjustColor);
 	LIB_FUNC("w7Ipp9Xl7hg", VideoOut::VideoOutAllowOutputResolutionWqhdDetection);
 	LIB_FUNC("pA8xxaySl7A", VideoOut::VideoOutSetGlobalBlendSpace);
+	// PS4 only
+	LIB_FUNC("6kPnj51T62Y", VideoOut::VideoOutGetResolutionStatusPs4);
+	LIB_FUNC("pjkDsgxli6c", VideoOut::VideoOutModeSetAnyPs4);
+	LIB_FUNC("N1bEoJ4SRw4", VideoOut::VideoOutConfigureOutputModePs4);
 }
 
 } // namespace LibGen5

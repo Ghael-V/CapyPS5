@@ -2301,6 +2301,104 @@ KYTY_SYSV_ABI int VideoOutConfigureOutput(int handle, uint64_t mode,
 	return OK;
 }
 
+// PS4 layout (sceVideoOutGetResolutionStatus).
+struct VideoOutResolutionStatusPs4 {
+	int32_t  full_width;
+	int32_t  full_height;
+	int32_t  pane_width;
+	int32_t  pane_height;
+	uint64_t refresh_rate;
+	float    screen_size_in_inch;
+	uint16_t flags;
+	uint16_t reserved0;
+	uint32_t reserved1[3];
+};
+static_assert(sizeof(VideoOutResolutionStatusPs4) == 48);
+
+// PS4 layout (sceVideoOutModeSetAny_ / sceVideoOutConfigureOutputMode_).
+struct VideoOutModePs4 {
+	uint32_t size;
+	uint8_t  encoding;
+	uint8_t  range;
+	uint8_t  colorimetry;
+	uint8_t  depth;
+	uint64_t refresh_rate;
+	uint64_t resolution;
+	uint8_t  reserved[8];
+};
+static_assert(sizeof(VideoOutModePs4) == 32);
+
+constexpr uint8_t VIDEO_OUT_PS4_COLORIMETRY_BT2020_PQ = 12;
+
+// A base PS4 drives a 1080p display at most; smaller host outputs report their own size.
+KYTY_SYSV_ABI int VideoOutGetResolutionStatusPs4(int handle, VideoOutResolutionStatusPs4* status) {
+	PRINT_NAME();
+
+	auto* ctx = DriverState().Get(handle);
+	if (ctx == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_HANDLE;
+	}
+	if (status == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_ADDRESS;
+	}
+
+	ctx->mutex.Lock();
+	const bool full_hd = ctx->width >= 1920 && ctx->height >= 1080;
+	const auto width   = static_cast<int32_t>(full_hd ? 1920 : ctx->width);
+	const auto height  = static_cast<int32_t>(full_hd ? 1080 : ctx->height);
+	ctx->mutex.Unlock();
+
+	*status                     = {};
+	status->full_width          = width;
+	status->full_height         = height;
+	status->pane_width          = width;
+	status->pane_height         = height;
+	status->refresh_rate        = VIDEO_OUT_REFRESH_RATE_59_94HZ;
+	status->screen_size_in_inch = 50.0f;
+
+	LOGF("\t %dx%d, refresh_rate = %" PRIu64 "\n", width, height, status->refresh_rate);
+
+	return OK;
+}
+
+KYTY_SYSV_ABI void VideoOutModeSetAnyPs4(VideoOutModePs4* mode, uint32_t size) {
+	PRINT_NAME();
+
+	if (mode == nullptr || size < sizeof(uint32_t)) {
+		return;
+	}
+	memset(mode, 0xff, size);
+	mode->size = size;
+}
+
+// Every mode is accepted except HDR output: the device capability reports no BT.2020 PQ.
+KYTY_SYSV_ABI int VideoOutConfigureOutputModePs4(int handle, uint32_t reserved, const VideoOutModePs4* mode,
+                                                 const void* options, uint32_t size_mode,
+                                                 uint32_t size_options) {
+	PRINT_NAME();
+
+	if (!DriverState().IsOpened(handle)) {
+		return VIDEO_OUT_ERROR_INVALID_HANDLE;
+	}
+	if (reserved != 0) {
+		return VIDEO_OUT_ERROR_INVALID_VALUE;
+	}
+	if (mode == nullptr) {
+		return VIDEO_OUT_ERROR_INVALID_ADDRESS;
+	}
+
+	LOGF("\t size = %u/%u, encoding = 0x%02x, range = 0x%02x, colorimetry = 0x%02x, depth = 0x%02x\n"
+	     "\t refresh_rate = 0x%016" PRIx64 ", resolution = 0x%016" PRIx64 ", options = %p (%u)\n",
+	     mode->size, size_mode, mode->encoding, mode->range, mode->colorimetry, mode->depth,
+	     mode->refresh_rate, mode->resolution, options, size_options);
+
+	if (mode->colorimetry == VIDEO_OUT_PS4_COLORIMETRY_BT2020_PQ) {
+		return VIDEO_OUT_ERROR_UNAVAILABLE_OUTPUT_MODE;
+	}
+
+	return OK;
+}
+
 KYTY_SYSV_ABI int VideoOutSetWindowModeMargins(int handle, int top, int bottom) {
 	PRINT_NAME();
 

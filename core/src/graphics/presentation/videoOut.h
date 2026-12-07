@@ -28,6 +28,8 @@ struct VideoOutOutputStatus;
 struct VideoOutOutputOptions;
 struct VideoOutBuffers;
 struct VideoOutColorSettings;
+struct VideoOutResolutionStatusPs4;
+struct VideoOutModePs4;
 
 class VideoOutDriver final {
 public:
@@ -117,6 +119,11 @@ KYTY_SYSV_ABI int VideoOutIsOutputSupported(int handle, uint64_t mode,
 KYTY_SYSV_ABI int VideoOutConfigureOutput(int handle, uint64_t mode,
                                           const VideoOutOutputOptions* options, void* reserved_ptr,
                                           uint64_t reserved);
+KYTY_SYSV_ABI int  VideoOutGetResolutionStatusPs4(int handle, VideoOutResolutionStatusPs4* status);
+KYTY_SYSV_ABI void VideoOutModeSetAnyPs4(VideoOutModePs4* mode, uint32_t size);
+KYTY_SYSV_ABI int  VideoOutConfigureOutputModePs4(int handle, uint32_t reserved, const VideoOutModePs4* mode,
+                                                  const void* options, uint32_t size_mode,
+                                                  uint32_t size_options);
 KYTY_SYSV_ABI int VideoOutSetWindowModeMargins(int handle, int top, int bottom);
 KYTY_SYSV_ABI int VideoOutLatencyControlWaitBeforeInput(int handle);
 KYTY_SYSV_ABI int VideoOutLatencyMeasureSetStartPoint(int handle, uint32_t point);
