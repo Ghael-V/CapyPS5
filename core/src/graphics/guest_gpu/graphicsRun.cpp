@@ -1698,7 +1698,7 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		if (!execution.m_next_buffer.empty()) {
 			// Chains and taken branches reuse the fetcher; only calls retain a return cursor.
 			if (execution.m_chain) {
-				BufferCursor next {execution.m_next_buffer};
+				Pm4Execution::BufferCursor next {execution.m_next_buffer};
 				// Adapted from AnyPS5 a2d778e2 (AnyPS5 contributors): an unconditional chain that
 				// leads back to a buffer of its own chain never ends, and the GPU thread would spin
 				// in it forever. Brent's cycle detection: the mark moves to the newest buffer after
