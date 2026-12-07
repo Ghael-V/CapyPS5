@@ -756,7 +756,10 @@ enum class Opcode {
 	S_ENDPGM,
 	EXP,
 	// gfx7 (PS4) operations gfx10 dropped; only the gfx7 decoder produces them.
+	V_MAC_LEGACY_F32,
 	V_MAD_LEGACY_F32,
+	V_MIN_LEGACY_F32,
+	V_MAX_LEGACY_F32,
 	V_LOG_CLAMP_F32,
 	V_RCP_CLAMP_F32,
 	V_RCP_LEGACY_F32,

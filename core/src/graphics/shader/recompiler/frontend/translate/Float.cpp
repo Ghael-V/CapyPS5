@@ -176,6 +176,16 @@ void Translator::LegacyFloatMultiply(const Decoder::Instruction& inst, bool accu
 	WriteOperand(DestinationOperand(inst), ir.BitCastF32(result));
 }
 
+void Translator::LegacyFloatMinMax(const Decoder::Instruction& inst, bool max) {
+	// gfx7 V_MIN/MAX_LEGACY_F32, DX9 rules: min is (a < b ? a : b) and max (a >= b ? a : b), so a
+	// NaN in either source returns SRC1 instead of the other operand.
+	const auto a = IR::F32(ReadOperand(SourceAt(inst, 0), IR::Type::F32));
+	const auto b = IR::F32(ReadOperand(SourceAt(inst, 1), IR::Type::F32));
+	const auto opcode =
+	    max ? IR::ValueOpcode::FPOrdGreaterThanEqual32 : IR::ValueOpcode::FPOrdLessThan32;
+	WriteOperand(DestinationOperand(inst), SelectF32(IR::U1(ir.Emit(opcode, {a, b})), a, b));
+}
+
 void Translator::FloatUnaryInfinityTo(const Decoder::Instruction& inst, IR::ValueOpcode opcode,
                                       uint32_t magnitude) {
 	// gfx7 *_CLAMP operations turn an infinite result into +-MAX_FLT (magnitude 0x7f7fffff); the

@@ -486,7 +486,10 @@ void Translator::EmitVector(const Decoder::Instruction& inst) {
 		case O::V_MADAK_F32:
 		case O::V_MAD_F32: return FloatTernary(inst, IR::ValueOpcode::FPMad32, false, true);
 		case O::V_FMAC_LEGACY_F32: return LegacyFloatMultiply(inst, true, true);
+		case O::V_MAC_LEGACY_F32:
 		case O::V_MAD_LEGACY_F32: return LegacyFloatMultiply(inst, true, false);
+		case O::V_MIN_LEGACY_F32: return LegacyFloatMinMax(inst, false);
+		case O::V_MAX_LEGACY_F32: return LegacyFloatMinMax(inst, true);
 		case O::V_LOG_CLAMP_F32:
 			return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPLog2, 0x7f7fffffu);
 		case O::V_RCP_CLAMP_F32:

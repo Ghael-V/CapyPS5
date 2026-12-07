@@ -14,8 +14,8 @@
 //   gfx10 only has as VOP3;
 // - MIMG without a dimension field (2D, or 2D array when DA is set);
 // - MUBUF/MTBUF ADDR64, which gfx10 dropped;
-// - the ALU operations gfx10 dropped (legacy and clamped float ops): decoded as their gfx10
-//   relative, then renamed for the translator.
+// - the ALU operations gfx10 dropped (legacy and clamped float ops, PKACCUM, signaling compares):
+//   decoded as their gfx10 relative, then renamed for the translator where the semantics differ.
 
 #include "graphics/shader/recompiler/frontend/decode/Gfx7Ops.h"
 
@@ -75,6 +75,17 @@ LegacyOp Vop1Legacy(uint32_t opcode) {
 	}
 }
 
+// In VOP2 numbering; the VOP3 form is 0x100 higher.
+LegacyOp Vop2Legacy(uint32_t opcode) {
+	switch (opcode) {
+		// gfx10 made opcode 6 a fused multiply-add; gfx7's V_MAC_LEGACY_F32 rounds the product.
+		case 0x06u: return {0x06u, Opcode::V_MAC_LEGACY_F32};
+		case 0x0du: return {0x0fu, Opcode::V_MIN_LEGACY_F32};
+		case 0x0eu: return {0x10u, Opcode::V_MAX_LEGACY_F32};
+		default: return {};
+	}
+}
+
 // In VOP3 numbering.
 LegacyOp Vop3Legacy(uint32_t opcode) {
 	if (opcode == 0x140u) {
@@ -84,12 +95,22 @@ LegacyOp Vop3Legacy(uint32_t opcode) {
 		const auto op = Vop1Legacy(opcode - 0x180u);
 		return op.opcode == Opcode::UNKNOWN ? op : LegacyOp {op.base + 0x180u, op.opcode};
 	}
+	if (opcode >= 0x100u && opcode <= 0x13fu) {
+		const auto op = Vop2Legacy(opcode - 0x100u);
+		return op.opcode == Opcode::UNKNOWN ? op : LegacyOp {op.base + 0x100u, op.opcode};
+	}
 	return {};
 }
 
-// gfx7 VOP2 opcodes with no counterpart here yet (legacy min/max, PKACCUM).
-bool Vop2Unsupported(uint32_t opcode) {
-	return opcode == 0x0du || opcode == 0x0eu || opcode == 0x2cu;
+// V_CVT_PKACCUM_U8_F32 (VOP2 0x2c) is V_CVT_PK_U8_F32 (VOP3 0x15e) with the destination as the
+// value whose other bytes it keeps.
+constexpr uint32_t Vop2PkAccum = 0x2cu;
+constexpr uint32_t Vop3CvtPkU8 = 0x15eu;
+
+// gfx7 VOPC 0x40-0x7f are the signaling compares V_CMPS(X)_*_F32/F64: the 0x00-0x3f compares
+// that also raise the invalid exception for quiet NaNs, which shaders cannot observe.
+bool IsSignalingCompare(uint32_t opcode) {
+	return opcode >= 0x40u && opcode <= 0x7fu;
 }
 
 // VOP3B in gfx7: SDST at bits 14:8 and no clamp.
@@ -112,6 +133,9 @@ uint32_t Vop3Opcode(uint32_t opcode) {
 	if (const auto legacy = Vop3Legacy(opcode); legacy.opcode != Opcode::UNKNOWN) {
 		return legacy.base;
 	}
+	if (IsSignalingCompare(opcode)) {
+		return opcode - 0x40u;
+	}
 	if (opcode >= 0x100u && opcode <= 0x13fu) {
 		const auto vop2 = opcode - 0x100u;
 		if (vop2 == 0x00u) {
@@ -120,8 +144,8 @@ uint32_t Vop3Opcode(uint32_t opcode) {
 		if (const auto vop3 = Vop2AsVop3(vop2); vop3 != 0u) {
 			return vop3;
 		}
-		if (Vop2Unsupported(vop2)) {
-			return Unsupported;
+		if (vop2 == Vop2PkAccum) {
+			return Vop3CvtPkU8;
 		}
 	}
 	return opcode;
@@ -167,6 +191,10 @@ void DecodeVop3Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 		const uint32_t abs = (low >> 8u) & 7u;
 		low = (low & ~(7u << 8u)) | (((abs & 4u) | ((abs & 1u) << 1u) | ((abs >> 1u) & 1u)) << 8u);
 	}
+	if (opcode == 0x100u + Vop2PkAccum) {
+		// SRC2 is unused in the VOP3 form of a VOP2 operation: point it at the destination VGPR.
+		word1 = (word1 & ~(0x1ffu << 18u)) | ((256u + (word0 & 0xffu)) << 18u);
+	}
 	const std::array<uint32_t, 3> words {low | (opcode10 << 16u) | Vop3Prefix, word1, 0u};
 	DecodeVop3(pc, words, 0, inst);
 	Restore(inst, code, word_index, 2, opcode);
@@ -196,10 +224,21 @@ bool DecodeVop2Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 		Restore(inst, code, word_index, words_used, opcode);
 		return true;
 	}
-	if (Vop2Unsupported(opcode)) {
-		inst.pc = pc;
-		SetRawWords(inst, code, word_index, words_used);
-		SetUnsupported(inst, Family::VOP2, opcode, "gfx7 VOP2 opcode is not implemented");
+	if (const auto legacy = Vop2Legacy(opcode); legacy.opcode != Opcode::UNKNOWN) {
+		const std::array<uint32_t, 2> words {(word & ~(0x3fu << 25u)) | (legacy.base << 25u), literal};
+		DecodeVop2(pc, words, 0, inst);
+		Restore(inst, code, word_index, words_used, opcode);
+		if (inst.opcode != Opcode::UNSUPPORTED) {
+			inst.opcode = legacy.opcode;
+		}
+		return true;
+	}
+	if (opcode == Vop2PkAccum) {
+		const std::array<uint32_t, 3> words {vdst | (Vop3CvtPkU8 << 16u) | Vop3Prefix,
+		                                     src0 | ((vsrc1 + 256u) << 9u) | ((vdst + 256u) << 18u),
+		                                     literal};
+		DecodeVop3(pc, words, 0, inst);
+		Restore(inst, code, word_index, words_used, opcode);
 		return true;
 	}
 	const uint32_t vop3 = Vop2AsVop3(opcode);
@@ -232,6 +271,20 @@ bool DecodeVop1Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	if (inst.opcode != Opcode::UNSUPPORTED) {
 		inst.opcode = legacy.opcode;
 	}
+	return true;
+}
+
+bool DecodeVopcGfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index,
+                    Instruction& inst) {
+	const uint32_t word   = code[word_index];
+	const uint32_t opcode = (word >> 17u) & 0xffu;
+	if (!IsSignalingCompare(opcode)) {
+		return false;
+	}
+	const std::array<uint32_t, 2> words {(word & ~(0xffu << 17u)) | ((opcode - 0x40u) << 17u),
+	                                     WordAt(code, word_index + 1u)};
+	DecodeVopc(pc, words, 0, inst);
+	Restore(inst, code, word_index, (word & 0x1ffu) == LiteralCode ? 2u : 1u, opcode);
 	return true;
 }
 
@@ -444,7 +497,7 @@ bool DecodeGfx7Instruction(std::span<const uint32_t> code, uint32_t word_index, 
 			return DecodeVop1Gfx7(pc, code, word_index, inst);
 		}
 		if (encoding == 0x3eu) {
-			return false; // VOPC
+			return DecodeVopcGfx7(pc, code, word_index, inst);
 		}
 		return DecodeVop2Gfx7(pc, code, word_index, inst);
 	}
