@@ -2028,17 +2028,44 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
                                          uint32_t draw_initiator, bool indexed) {
 	CountDraw();
 	EXIT_NOT_IMPLEMENTED((draw_initiator & ~0x20u) != (indexed ? 0u : 2u));
-	EXIT_NOT_IMPLEMENTED(m_draw_indirect_args_base_addr == 0);
+
+	// A packet read from garbage (a command buffer the game left unwritten, or the CP out of sync
+	// with it) carries a null base, a wild count address or an absurd count: skip the draw instead
+	// of faulting on the address or looping for billions of records.
+	const auto skip = [&](uint64_t reason, const char* what) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Indirect", 0x534b4900ull + reason,
+		                             "indirect draw skipped: %s (base=0x%llx offset=0x%x count=%u "
+		                             "count_addr=0x%llx initiator=0x%x)",
+		                             what, static_cast<unsigned long long>(m_draw_indirect_args_base_addr),
+		                             data_offset, max_count_or_count,
+		                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(count_addr)),
+		                             draw_initiator);
+	};
+	if (m_draw_indirect_args_base_addr == 0) {
+		skip(0, "no SET_BASE argument address");
+		return;
+	}
 
 	uint32_t draw_count = max_count_or_count;
 	if (count_addr != nullptr) {
-		draw_count = *count_addr;
-		if (draw_count > max_count_or_count) {
-			draw_count = max_count_or_count;
+		// Read as the guest sees it: unmapped addresses fail instead of raising SIGSEGV, pages the
+		// GPU tracker protects still go through its fault handler.
+		uint32_t count = 0;
+		if (!Libs::LibKernel::Memory::ReadGuestMemory(reinterpret_cast<uintptr_t>(count_addr), &count,
+		                                              sizeof(count))) {
+			skip(1, "unreadable count address");
+			return;
 		}
+		draw_count = std::min(count, max_count_or_count);
 	}
 
 	if (draw_count == 0) {
+		return;
+	}
+	// Far beyond any real multi-draw; each record is a separate host draw on the CPU path.
+	constexpr uint32_t MaxIndirectDraws = 1u << 20u;
+	if (draw_count > MaxIndirectDraws) {
+		skip(2, "absurd draw count");
 		return;
 	}
 
