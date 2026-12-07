@@ -4698,8 +4698,25 @@ static void ReserveFoldedTail(uint64_t base, uint64_t requested_len) {
 		return;
 	}
 	const uint64_t folded = FoldWithMask(tail, FOLD_MASK);
-	if (g_virtual_ranges->HasOverlap(folded, TAIL_SIZE) ||
-	    !g_virtual_ranges->Add(folded, TAIL_SIZE, 0, 0, 0, VirtualRangeType::Reserved, "fold")) {
+	if (g_virtual_ranges->HasOverlap(folded, TAIL_SIZE)) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Mem", folded ^ 0x464f4c44ull,
+		                             "address fold: window 0x%llx for 0x%llx is in use",
+		                             static_cast<unsigned long long>(folded),
+		                             static_cast<unsigned long long>(tail));
+		return;
+	}
+	// Past 512 GiB the tail folds above the host regions the guest owns from startup (768 GiB at
+	// 0x1040000000 puts it at 0x5000000000). Take that host window over too: a window the guest
+	// address space does not own fails every mapping placed in it (address-range-unavailable).
+	if (folded > HOST_USER_MAX && !g_guest_address_space->Owns(folded, TAIL_SIZE) &&
+	    !g_guest_address_space->AdoptHostRange(folded, TAIL_SIZE)) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Mem", folded ^ 0x464f4c46ull,
+		                             "address fold: window 0x%llx for 0x%llx cannot be owned",
+		                             static_cast<unsigned long long>(folded),
+		                             static_cast<unsigned long long>(tail));
+		return;
+	}
+	if (!g_virtual_ranges->Add(folded, TAIL_SIZE, 0, 0, 0, VirtualRangeType::Reserved, "fold")) {
 		Common::DebugFlags::NoteOnce("CapyPS5-Mem", folded ^ 0x464f4c44ull,
 		                             "address fold: window 0x%llx for 0x%llx is in use",
 		                             static_cast<unsigned long long>(folded),
