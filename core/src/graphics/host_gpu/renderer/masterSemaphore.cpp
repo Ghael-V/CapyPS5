@@ -87,6 +87,13 @@ void MasterSemaphore::WaiterRun() {
 			                    static_cast<uint64_t>(tick), static_cast<int>(result));
 #endif
 		}
+		// A lost device never recovers: nothing reaches the screen again and the game only notices
+		// minutes later through its own watchdogs. Close now and say why.
+		if (result == vk::Result::eErrorDeviceLost) {
+			EXIT("The GPU stopped responding (Vulkan device lost) while waiting for submission %" PRIu64
+			     ". A shader or command ran longer than the driver allows, or the driver failed.\n",
+			     static_cast<uint64_t>(tick));
+		}
 		EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
 		(void)m_graphics.device.resetFences(1, &fence);
 		lock.lock();
