@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/shader/recompiler/OrderedCount.h"
 #include "graphics/shader/shader.h"
 #include "kernel/memory.h"
 
@@ -44,7 +45,16 @@ namespace Libs::Graphics {
 namespace {
 
 constexpr uint64_t MiB           = 1024 * 1024;
+// The guest's GDS. Guest accesses (shaders, CP DMA) stay within it.
 constexpr uint64_t GdsBufferSize = 64 * 1024;
+static_assert(GdsBufferSize == ShaderRecompiler::OrderedCount::RegionOffset);
+
+// The host GDS buffer: with `debug.capy.ordered_count` on at start-up it also holds the turn
+// counters of wave-ordered DS_ORDERED_COUNT (OrderedCount.h) past the guest's part.
+uint64_t HostGdsBufferSize() {
+	return GdsBufferSize +
+	       (ShaderRecompiler::OrderedCount::Mode() != 0 ? ShaderRecompiler::OrderedCount::RegionBytes : 0u);
+}
 
 // Ring for per-draw data and fresh copies of CPU-modified buffers. Asterix XXL2 fills 64 MiB
 // every frame and waits for the GPU (20 FPS); 128+ MiB reaches 30 FPS but breaks its floor and
@@ -294,7 +304,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
                          PageManager& page_manager, TextureCache& texture_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_fault_manager(graphics, scheduler, *this),
-      m_gds_buffer(graphics, scheduler, MemoryUsage::Stream, 0, AllFlags, GdsBufferSize),
+      m_gds_buffer(graphics, scheduler, MemoryUsage::Stream, 0, AllFlags, HostGdsBufferSize()),
       m_bda_pagetable_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 0, AllFlags,
                              BDA_PAGETABLE_SIZE),
       m_memory_tracker(page_manager),
@@ -1012,7 +1022,7 @@ void BufferCache::FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool
 		return;
 	}
 	if (is_gds) {
-		if (vaddr > m_gds_buffer.Size() || size > m_gds_buffer.Size() - vaddr) {
+		if (vaddr > GdsBufferSize || size > GdsBufferSize - vaddr) {
 			LOGF("BufferCache: GDS fill range is out of bounds\n");
 			return;
 		}
@@ -1050,8 +1060,8 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
 	if ((dst_memory && dst_vaddr == 0) || (src_memory && src_vaddr == 0) || size == 0 ||
 	    ((dst_gds || src_gds) && ((dst_vaddr | src_vaddr | size) & 3u) != 0) ||
 	    size > UINT64_MAX - dst_vaddr || size > UINT64_MAX - src_vaddr || (dst_gds && src_gds) ||
-	    (dst_gds && (dst_vaddr > m_gds_buffer.Size() || size > m_gds_buffer.Size() - dst_vaddr)) ||
-	    (src_gds && (src_vaddr > m_gds_buffer.Size() || size > m_gds_buffer.Size() - src_vaddr))) {
+	    (dst_gds && (dst_vaddr > GdsBufferSize || size > GdsBufferSize - dst_vaddr)) ||
+	    (src_gds && (src_vaddr > GdsBufferSize || size > GdsBufferSize - src_vaddr))) {
 		LOGF("BufferCache: invalid copy range, src=0x%016" PRIx64 " dst=0x%016" PRIx64
 		     " size=0x%016" PRIx64 " src_gds=%d dst_gds=%d\n",
 		     src_vaddr, dst_vaddr, size, static_cast<int>(src_gds), static_cast<int>(dst_gds));

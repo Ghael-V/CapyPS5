@@ -29,6 +29,7 @@
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
+#include "graphics/shader/recompiler/OrderedCount.h"
 #include "graphics/shader/shader.h"
 #include "kernel/eventQueue.h"
 #include "kernel/pthread.h"
@@ -439,6 +440,51 @@ static void RecordGuestDispatch(vk::CommandBuffer command, const GraphicContext&
 	                             lds_in_storage ? " (serialized: LDS in storage buffer)" : "");
 }
 
+// Wave-ordered DS_ORDERED_COUNT (`debug.capy.ordered_count`, OrderedCount.h): every dispatch of a
+// shader with ordered counts starts with its turn counters at zero. Its waves skip waiting (the
+// unordered approximation) when the switch is off again, when the dispatch is split into pieces
+// (their gl_NumWorkGroups are the pieces' own), or when the switch is a wave limit N > 1 and the
+// dispatch may have more waves (`waves` 0: unknown, an indirect dispatch).
+static void ResetOrderedCount(vk::CommandBuffer command, const BufferCache& cache,
+                              const ShaderRecompiler::IR::CompiledShaderInfo& program, uint64_t waves,
+                              bool split, uint32_t mode) {
+	namespace OrderedCount = ShaderRecompiler::OrderedCount;
+	const auto* gds = cache.GetGdsBuffer();
+	if (!program.info.ordered_count || gds == nullptr ||
+	    gds->Size() < uint64_t {OrderedCount::RegionOffset} + OrderedCount::RegionBytes) {
+		return;
+	}
+	const auto setting = OrderedCount::Mode();
+	const bool bypass  = setting == 0 || split ||
+	                    (setting > 1 && (waves == 0 || waves > static_cast<uint64_t>(setting)));
+	// COMPUTE_DISPATCH_INITIATOR.ORDERED_APPEND_MODE: one turn per workgroup instead of per wave.
+	constexpr uint32_t OrderedAppendPerWorkgroup = 1u << 4u;
+	const bool per_workgroup = (mode & OrderedAppendPerWorkgroup) != 0u;
+	static_assert(OrderedCount::BypassDword == 0u && OrderedCount::PerGroupDword == 1u);
+	vk::MemoryBarrier before {};
+	before.srcAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite |
+	                       vk::AccessFlagBits::eTransferWrite;
+	before.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer,
+	                        vk::PipelineStageFlagBits::eTransfer, {}, 1, &before, 0, nullptr, 0, nullptr);
+	// Three disjoint fills: bypass flag, per-workgroup flag, then the counters.
+	const uint64_t region = OrderedCount::RegionOffset;
+	command.fillBuffer(gds->Handle(), region, 4u, bypass ? 1u : 0u);
+	command.fillBuffer(gds->Handle(), region + 4u, 4u, per_workgroup ? 1u : 0u);
+	command.fillBuffer(gds->Handle(), region + 8u, OrderedCount::UsedDwords * 4u - 8u, 0u);
+	vk::MemoryBarrier after {};
+	after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	after.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
+	                        {}, 1, &after, 0, nullptr, 0, nullptr);
+	if (!bypass) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Ordered", program.shader_hash,
+		                             "cs %016llx: DS_ORDERED_COUNT in wave order (mode 0x%x, %llu waves)",
+		                             static_cast<unsigned long long>(program.shader_hash), mode,
+		                             static_cast<unsigned long long>(waves));
+	}
+}
+
 
 void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
@@ -680,6 +726,19 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		}
 	}
 
+	if (program.info.ordered_count) {
+		const auto& limit = m_context.GetGraphics().GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount;
+		const DispatchGroups groups {thread_group_x, thread_group_y, thread_group_z};
+		const DispatchGroups limits {limit[0], limit[1], limit[2]};
+		const uint32_t threads = std::max(input_info.threads_num[0], 1u) *
+		                         std::max(input_info.threads_num[1], 1u) *
+		                         std::max(input_info.threads_num[2], 1u);
+		const uint32_t wave_size = std::max(program.wave_size, 1u);
+		const uint64_t waves = uint64_t {thread_group_x} * thread_group_y * thread_group_z *
+		                       ((threads + wave_size - 1u) / wave_size);
+		ResetOrderedCount(vk_buffer, m_context.GetBufferCache(), program, waves,
+		                  !DispatchFits(groups, limits), mode);
+	}
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
 	const bool profile = GpuProfiler::Enabled();
 	if (profile) {
@@ -816,6 +875,8 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	                              vk::PipelineStageFlagBits::eTransfer,
 	                          vk::PipelineStageFlagBits::eDrawIndirect, {},
 	                          1, &barrier, 0, nullptr, 0, nullptr);
+	// The group count is only known on the GPU: 0 waves, ordered only with the switch at 1.
+	ResetOrderedCount(vk_buffer, m_context.GetBufferCache(), program, 0u, false, mode);
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
 	vk_buffer.dispatchIndirect(args_buffer->Handle(), args_offset);
 	ShaderAccessBarrier(vk_buffer, vk::PipelineStageFlagBits::eComputeShader);
