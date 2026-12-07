@@ -29,6 +29,7 @@
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <array>
@@ -1486,6 +1487,27 @@ static int KYTY_SYSV_ABI KernelIsTrinityHardware() {
 	PRINT_NAME();
 
 	return 0;
+}
+
+// PS4 CPU mode, from the param.sfo ATTRIBUTE bits the title was built with: 15 = six-CPU mode,
+// 16 = seven-CPU mode. The console answers 0 (six CPUs), 5 (seven CPUs) or 2 (both bits set).
+// Independent of Neo mode, so it stays valid next to KernelIsNeoMode = 0. PS5 titles have no
+// param.sfo ATTRIBUTE and get 0.
+static int KYTY_SYSV_ABI KernelGetCpumode() {
+	PRINT_NAME();
+
+	int32_t attribute = 0;
+	Loader::SystemContentParamSfoGetInt("ATTRIBUTE", &attribute);
+	const bool six_cpu   = (static_cast<uint32_t>(attribute) & (1u << 15u)) != 0;
+	const bool seven_cpu = (static_cast<uint32_t>(attribute) & (1u << 16u)) != 0;
+	int        mode      = 0;
+	if (six_cpu && seven_cpu) {
+		mode = 2;
+	} else if (seven_cpu) {
+		mode = 5;
+	}
+	LOGF("\t attribute = 0x%08x, mode = %d\n", static_cast<uint32_t>(attribute), mode);
+	return mode;
 }
 
 static int KYTY_SYSV_ABI KernelGetOperationMode(int* mode, int* submode) {
@@ -4039,6 +4061,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("WhCc1w3EhSI", LibKernel::KernelSetThreadAtexitReport);
 	LIB_FUNC("WkwEd3N7w0Y", LibKernel::KernelInstallExceptionHandler);
 	LIB_FUNC("La9uyZv4Kvw", LibKernel::KernelGetAvailableCpumask);
+	LIB_FUNC("VOx8NGmHXTs", LibKernel::KernelGetCpumode);
 	LIB_FUNC("g0VTBxfJyu0", LibKernel::KernelGetCurrentCpu);
 	LIB_FUNC("wzvqT4UqKX8", LibKernel::KernelLoadStartModule);
 	LIB_FUNC("Xjoosiw+XPI", LibKernel::KernelUuidCreate);
