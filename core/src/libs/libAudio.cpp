@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "common/abi.h"
+#include "common/debugFlags.h"
 #include "libs/ajm/aac_decoder.h"
+#include "libs/ajm/mp3_decoder.h"
 #include "libs/acm.h"
 #include "libs/audio3d.h"
 #include "libs/audio.h"
@@ -739,6 +741,16 @@ static constexpr int32_t AUDIODEC_ERROR_INVALID_HANDLE           = -2139160561; 
 static constexpr int32_t AUDIODEC_ERROR_INVALID_WORD_LENGTH      = -2139160560; // 0x807F0010
 static constexpr int32_t AUDIODEC_ERROR_INVALID_AU_SIZE          = -2139160559; // 0x807F0011
 static constexpr int32_t AUDIODEC_ERROR_INVALID_PCM_SIZE         = -2139160558; // 0x807F0012
+static constexpr int32_t AUDIODEC_ERROR_INVALID_PRIORITY         = -2139099136; // 0x807FF000
+
+static constexpr int32_t AUDIODEC_DEFAULT_PRIORITY = 0x28;
+static constexpr int32_t AUDIODEC_MIN_PRIORITY     = 0x14;
+static constexpr int32_t AUDIODEC_MAX_PRIORITY     = 0x64;
+
+// One MP3 access unit is at most one MPEG-1 layer III frame; one call writes at most one frame of
+// PCM (values from shadPS4).
+static constexpr uint32_t AUDIODEC_MP3_MAX_AU_SIZE  = 0x5A1;
+static constexpr uint32_t AUDIODEC_MP3_MAX_PCM_SIZE = 0x2400;
 
 static constexpr uint32_t AUDIODEC_TYPE_AT9   = 0x0001;
 static constexpr uint32_t AUDIODEC_TYPE_MP3   = 0x0002;
@@ -844,6 +856,7 @@ struct AudiodecDecoder {
 	uint32_t frame_bytes   = AUDIODEC_MP3_MAX_FRAME_SIZE;
 	uint32_t frame_samples = AUDIODEC_MP3_MAX_FRAME_SAMPLES;
 	std::unique_ptr<Audio::Ajm::AjmAacDecoder> aac;
+	std::unique_ptr<Audio::Ajm::AjmMp3Decoder> mp3;
 };
 
 static Common::Mutex                   g_audiodec_mutex;
@@ -1064,6 +1077,14 @@ static int32_t KYTY_SYSV_ABI AudiodecCreateDecoder(AudiodecCtrl* ctrl, uint32_t 
 					decoder.channels      = 2;
 					decoder.frame_bytes   = AUDIODEC_MP3_MAX_FRAME_SIZE;
 					decoder.frame_samples = AUDIODEC_MP3_MAX_FRAME_SAMPLES;
+					// CapyPS5: `debug.capy.audiodec_mp3 0` keeps the earlier silent MP3 output.
+					static Common::DebugFlags::CachedValue audiodec_mp3("debug.capy.audiodec_mp3", 1);
+					if (audiodec_mp3.Get() != 0) {
+						// The MP3 decoder writes 16-bit PCM (the parameter's second field is the
+						// version, 1, which our word-size check reads as 16-bit).
+						decoder.mp3 = std::make_unique<Audio::Ajm::AjmMp3Decoder>(
+						    2, decoder.sample_rate, Audio::Ajm::AjmSampleEncoding::S16, 0);
+					}
 					break;
 				}
 				case AUDIODEC_TYPE_M4AAC: {
@@ -1120,9 +1141,7 @@ static int32_t KYTY_SYSV_ABI AudiodecDeleteDecoder(int32_t handle) {
 	return 0;
 }
 
-static int32_t KYTY_SYSV_ABI AudiodecDecode(int32_t handle, AudiodecCtrl* ctrl) {
-	PRINT_NAME();
-
+static int32_t audiodec_decode(int32_t handle, AudiodecCtrl* ctrl, int32_t priority) {
 	if (handle <= 0 || static_cast<uint32_t>(handle) > g_audiodec_decoders.size()) {
 		return AUDIODEC_ERROR_INVALID_HANDLE;
 	}
@@ -1136,6 +1155,47 @@ static int32_t KYTY_SYSV_ABI AudiodecDecode(int32_t handle, AudiodecCtrl* ctrl) 
 	int32_t ret = audiodec_validate_ctrl(ctrl, decoder.codec_type, true);
 	if (ret < 0) {
 		return ret;
+	}
+	if (priority < AUDIODEC_MIN_PRIORITY || priority > AUDIODEC_MAX_PRIORITY) {
+		return AUDIODEC_ERROR_INVALID_PRIORITY;
+	}
+
+	// One MP3 frame per call, mapped to the library's results as shadPS4 does (adapted from
+	// shadPS4 commit d117c4413, shadPS4 Emu Project).
+	if (decoder.mp3) {
+		using namespace Audio::Ajm;
+		const auto au_size  = std::min(ctrl->pAuInfo->uiAuSize, AUDIODEC_MP3_MAX_AU_SIZE);
+		const auto pcm_size = std::min(ctrl->pPcmItem->uiPcmSize, AUDIODEC_MP3_MAX_PCM_SIZE);
+		const auto result   = decoder.mp3->Decode(ctrl->pAuInfo->pAuAddr, au_size,
+		                                          ctrl->pPcmItem->pPcmAddr, pcm_size, false, nullptr);
+		ctrl->pAuInfo->uiAuSize   = static_cast<uint32_t>(result.input_consumed);
+		ctrl->pPcmItem->uiPcmSize = static_cast<uint32_t>(result.output_written);
+
+		AjmSidebandDecMp3CodecInfo codec_info {};
+		decoder.mp3->WriteCodecInfo(&codec_info, sizeof(codec_info), result);
+		auto* info            = static_cast<AudiodecMp3Info*>(ctrl->pBsiInfo);
+		info->uiHeader        = codec_info.header;
+		info->ucCrc           = codec_info.crc;
+		info->ucMode          = codec_info.mode;
+		info->ucModeExtension = codec_info.mode_extension;
+		info->ucCopyright     = codec_info.copyright;
+		info->ucOriginal      = codec_info.original;
+		info->ucEmphasis      = codec_info.emphasis;
+		info->ucReserved[0]   = 0;
+		info->ucReserved[1]   = 0;
+
+		if (result.result < 0) {
+			info->iResult = result.internal_result;
+			return AUDIODEC_ERROR_API_FAIL;
+		}
+		info->iResult = result.result;
+		if ((result.result & AJM_RESULT_PARTIAL_INPUT) != 0) {
+			return AUDIODEC_ERROR_INVALID_AU_SIZE;
+		}
+		if ((result.result & AJM_RESULT_NOT_ENOUGH_ROOM) != 0) {
+			return AUDIODEC_ERROR_INVALID_PCM_SIZE;
+		}
+		return 0;
 	}
 
 	if (decoder.aac) {
@@ -1177,6 +1237,33 @@ static int32_t KYTY_SYSV_ABI AudiodecDecode(int32_t handle, AudiodecCtrl* ctrl) 
 	return 0;
 }
 
+static int32_t KYTY_SYSV_ABI AudiodecDecode(int32_t handle, AudiodecCtrl* ctrl) {
+	PRINT_NAME();
+
+	return audiodec_decode(handle, ctrl, AUDIODEC_DEFAULT_PRIORITY);
+}
+
+// Without these exports the unresolved-import stub returned 0 and left the PCM buffer unwritten.
+static int32_t KYTY_SYSV_ABI AudiodecDecode2(int32_t handle, AudiodecCtrl* ctrl) {
+	PRINT_NAME();
+
+	return audiodec_decode(handle, ctrl, AUDIODEC_DEFAULT_PRIORITY);
+}
+
+static int32_t KYTY_SYSV_ABI AudiodecDecodeWithPriority(int32_t handle, AudiodecCtrl* ctrl,
+                                                        int32_t priority) {
+	PRINT_NAME();
+
+	return audiodec_decode(handle, ctrl, priority);
+}
+
+static int32_t KYTY_SYSV_ABI AudiodecDecode2WithPriority(int32_t handle, AudiodecCtrl* ctrl,
+                                                         int32_t priority) {
+	PRINT_NAME();
+
+	return audiodec_decode(handle, ctrl, priority);
+}
+
 static int32_t KYTY_SYSV_ABI AudiodecClearContext(int32_t handle) {
 	PRINT_NAME();
 
@@ -1192,6 +1279,9 @@ static int32_t KYTY_SYSV_ABI AudiodecClearContext(int32_t handle) {
 	if (decoder.aac) {
 		decoder.aac->Reset();
 	}
+	if (decoder.mp3) {
+		decoder.mp3->Reset();
+	}
 
 	return 0;
 }
@@ -1202,6 +1292,9 @@ LIB_DEFINE(InitAudio_1_Audiodec) {
 	LIB_FUNC("O3f1sLMWRvs", AudiodecCreateDecoder);
 	LIB_FUNC("Tp+ZEy69mLk", AudiodecDeleteDecoder);
 	LIB_FUNC("KHXHMDLkILw", AudiodecDecode);
+	LIB_FUNC("+eFOGH-2A8M", AudiodecDecode2);
+	LIB_FUNC("VUMO2kAbo7w", AudiodecDecodeWithPriority);
+	LIB_FUNC("S4per83VASY", AudiodecDecode2WithPriority);
 	LIB_FUNC("6Vf9WTLDoss", AudiodecClearContext);
 }
 
