@@ -394,6 +394,21 @@ add_custom_command(
 	VERBATIM
 )
 list(APPEND kyty_emulator_src "${bcn_verify_shader_header}")
+# Group counts of guest indirect dispatches, checked against the device limits on the GPU.
+set(dispatch_arguments_shader_source "${gpu_tiler_shader_dir}/dispatch_arguments.comp")
+set(dispatch_arguments_shader_spv "${gpu_tiler_generated_dir}/dispatch_arguments.spv")
+set(dispatch_arguments_shader_header "${gpu_tiler_generated_dir}/dispatch_arguments_spv.h")
+add_custom_command(
+	OUTPUT "${dispatch_arguments_shader_header}"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_tiler_generated_dir}"
+	COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -Os
+	        -o "${dispatch_arguments_shader_spv}" "${dispatch_arguments_shader_source}"
+	COMMAND ${CMAKE_COMMAND} -DINPUT=${dispatch_arguments_shader_spv} -DOUTPUT=${dispatch_arguments_shader_header}
+	        -DSYMBOL=DISPATCH_ARGUMENTS_SPV -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
+	DEPENDS "${dispatch_arguments_shader_source}"
+	VERBATIM
+)
+list(APPEND kyty_emulator_src "${dispatch_arguments_shader_header}")
 list(APPEND kyty_emulator_src ${gpu_tiler_shader_headers})
 
 set(gpu_blit_generated_dir "${PROJECT_BINARY_DIR}/gpu_blit_shaders")

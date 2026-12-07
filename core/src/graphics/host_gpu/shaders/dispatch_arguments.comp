@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: Copyright 2026 CapyPS5 Project
+// SPDX-FileCopyrightText: Idea from AnyPS5 (DispatchArguments.comp, AnyPS5 contributors)
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Copies the group counts of a guest DISPATCH_INDIRECT into the buffer vkCmdDispatchIndirect
+// reads. A count past maxComputeWorkGroupCount is undefined behaviour in Vulkan (a lost device on
+// the Adreno); such a dispatch runs no groups instead.
+
+#version 460 core
+
+layout(local_size_x = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer GuestArguments {
+    uint guest[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer HostArguments {
+    uint host[3];
+};
+
+layout(push_constant) uniform Parameters {
+    uint first;
+    uint max_x;
+    uint max_y;
+    uint max_z;
+} parameters;
+
+void main() {
+    const uint x     = guest[parameters.first];
+    const uint y     = guest[parameters.first + 1u];
+    const uint z     = guest[parameters.first + 2u];
+    const bool valid = x <= parameters.max_x && y <= parameters.max_y && z <= parameters.max_z;
+    host[0]          = valid ? x : 0u;
+    host[1]          = valid ? y : 0u;
+    host[2]          = valid ? z : 0u;
+}
