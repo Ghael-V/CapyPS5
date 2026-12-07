@@ -13,7 +13,9 @@
 // - a few VOP2 opcodes: V_CNDMASK_B32 is 0, and the lane, carry, BFM, LDEXP and packing ops that
 //   gfx10 only has as VOP3;
 // - MIMG without a dimension field (2D, or 2D array when DA is set);
-// - MUBUF/MTBUF ADDR64, which gfx10 dropped.
+// - MUBUF/MTBUF ADDR64, which gfx10 dropped;
+// - the ALU operations gfx10 dropped (legacy and clamped float ops): decoded as their gfx10
+//   relative, then renamed for the translator.
 
 #include "graphics/shader/recompiler/frontend/decode/Gfx7Ops.h"
 
@@ -54,6 +56,34 @@ uint32_t Vop2AsVop3(uint32_t opcode) {
 	}
 }
 
+// gfx7 operations gfx10 dropped. Each decodes as the gfx10 operation with the same operands and
+// modifiers (`base`), then takes its own name, which the translator gives the gfx7 semantics.
+struct LegacyOp {
+	uint32_t base   = 0;
+	Opcode   opcode = Opcode::UNKNOWN;
+};
+
+// In VOP1 numbering; the VOP3 form is 0x180 higher.
+LegacyOp Vop1Legacy(uint32_t opcode) {
+	switch (opcode) {
+		case 0x26u: return {0x27u, Opcode::V_LOG_CLAMP_F32};
+		case 0x28u: return {0x2au, Opcode::V_RCP_CLAMP_F32};
+		case 0x29u: return {0x2au, Opcode::V_RCP_LEGACY_F32};
+		case 0x2cu: return {0x2eu, Opcode::V_RSQ_CLAMP_F32};
+		case 0x2du: return {0x2eu, Opcode::V_RSQ_LEGACY_F32};
+		default: return {};
+	}
+}
+
+// In VOP3 numbering.
+LegacyOp Vop3Legacy(uint32_t opcode) {
+	if (opcode >= 0x180u && opcode <= 0x1ffu) {
+		const auto op = Vop1Legacy(opcode - 0x180u);
+		return op.opcode == Opcode::UNKNOWN ? op : LegacyOp {op.base + 0x180u, op.opcode};
+	}
+	return {};
+}
+
 // gfx7 VOP2 opcodes with no counterpart here yet (legacy min/max, PKACCUM).
 bool Vop2Unsupported(uint32_t opcode) {
 	return opcode == 0x0du || opcode == 0x0eu || opcode == 0x2cu;
@@ -75,6 +105,9 @@ uint32_t Vop3Opcode(uint32_t opcode) {
 		                                             0x346, 0x347, 0x351, 0x354, 0x357, 0x35e,
 		                                             0x36d, 0x36f, 0x371, 0x372};
 		return std::ranges::find(Extended, opcode) != Extended.end() ? opcode : Unsupported;
+	}
+	if (const auto legacy = Vop3Legacy(opcode); legacy.opcode != Opcode::UNKNOWN) {
+		return legacy.base;
 	}
 	if (opcode >= 0x100u && opcode <= 0x13fu) {
 		const auto vop2 = opcode - 0x100u;
@@ -134,6 +167,10 @@ void DecodeVop3Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	const std::array<uint32_t, 3> words {low | (opcode10 << 16u) | Vop3Prefix, word1, 0u};
 	DecodeVop3(pc, words, 0, inst);
 	Restore(inst, code, word_index, 2, opcode);
+	if (const auto legacy = Vop3Legacy(opcode);
+	    legacy.opcode != Opcode::UNKNOWN && inst.opcode != Opcode::UNSUPPORTED) {
+		inst.opcode = legacy.opcode;
+	}
 	// V_CMPX in VOP3 form: gfx7 writes SDST too (gfx10 drops it); the translator writes dst2.
 	if (inst.dst.kind == OperandKind::ExecLo && opcode < 0x100u) {
 		DecodeScalarDestination(word0 & 0xffu, pc, inst.dst2);
@@ -174,6 +211,24 @@ bool DecodeVop2Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	const std::array<uint32_t, 3> words {low | (vop3 << 16u) | Vop3Prefix, src0 | (src1 << 9u), literal};
 	DecodeVop3(pc, words, 0, inst);
 	Restore(inst, code, word_index, words_used, opcode);
+	return true;
+}
+
+bool DecodeVop1Gfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index,
+                    Instruction& inst) {
+	const uint32_t word   = code[word_index];
+	const uint32_t opcode = (word >> 9u) & 0xffu;
+	const auto     legacy = Vop1Legacy(opcode);
+	if (legacy.opcode == Opcode::UNKNOWN) {
+		return false;
+	}
+	const std::array<uint32_t, 2> words {(word & ~(0xffu << 9u)) | (legacy.base << 9u),
+	                                     WordAt(code, word_index + 1u)};
+	DecodeVop1(pc, words, 0, inst);
+	Restore(inst, code, word_index, (word & 0x1ffu) == LiteralCode ? 2u : 1u, opcode);
+	if (inst.opcode != Opcode::UNSUPPORTED) {
+		inst.opcode = legacy.opcode;
+	}
 	return true;
 }
 
@@ -381,8 +436,12 @@ bool DecodeGfx7Instruction(std::span<const uint32_t> code, uint32_t word_index, 
 	const uint32_t word = code[word_index];
 	const uint32_t pc   = word_index * sizeof(uint32_t);
 	if ((word & 0x80000000u) == 0u) {
-		if (((word >> 25u) & 0x3fu) >= 0x3eu) {
-			return false; // VOPC, VOP1
+		const uint32_t encoding = (word >> 25u) & 0x3fu;
+		if (encoding == 0x3fu) {
+			return DecodeVop1Gfx7(pc, code, word_index, inst);
+		}
+		if (encoding == 0x3eu) {
+			return false; // VOPC
 		}
 		return DecodeVop2Gfx7(pc, code, word_index, inst);
 	}

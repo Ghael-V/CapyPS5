@@ -755,6 +755,12 @@ enum class Opcode {
 	S_CLAUSE,
 	S_ENDPGM,
 	EXP,
+	// gfx7 (PS4) operations gfx10 dropped; only the gfx7 decoder produces them.
+	V_LOG_CLAMP_F32,
+	V_RCP_CLAMP_F32,
+	V_RCP_LEGACY_F32,
+	V_RSQ_CLAMP_F32,
+	V_RSQ_LEGACY_F32,
 	COUNT
 };
 

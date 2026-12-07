@@ -172,6 +172,19 @@ void Translator::LegacyFloatMultiply(const Decoder::Instruction& inst, bool accu
 	WriteOperand(DestinationOperand(inst), ir.BitCastF32(result));
 }
 
+void Translator::FloatUnaryInfinityTo(const Decoder::Instruction& inst, IR::ValueOpcode opcode,
+                                      uint32_t magnitude) {
+	// gfx7 *_CLAMP operations turn an infinite result into +-MAX_FLT (magnitude 0x7f7fffff); the
+	// RCP/RSQ *_LEGACY ones into a zero of the same sign. NaN passes through.
+	const auto result   = IR::F32(ir.Emit(opcode, {ReadOperand(inst.src0, IR::Type::F32)}));
+	const auto bits     = ir.BitCastU32(result);
+	const auto infinite = ir.IEqual(ir.BitwiseAnd(bits, IR::U32(IR::Value(0x7fffffffu))),
+	                                IR::U32(IR::Value(0x7f800000u)));
+	const auto replaced = ir.BitwiseOr(ir.BitwiseAnd(bits, IR::U32(IR::Value(0x80000000u))),
+	                                   IR::U32(IR::Value(magnitude)));
+	WriteOperand(DestinationOperand(inst), ir.BitCastF32(ir.Select(infinite, replaced, bits)));
+}
+
 void Translator::V_FREXP_MANT_F32(const Decoder::Instruction& inst) {
 	const auto bits = ReadU32(inst.src0);
 	const auto exponent =

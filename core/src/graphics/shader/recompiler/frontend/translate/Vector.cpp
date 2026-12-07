@@ -486,6 +486,15 @@ void Translator::EmitVector(const Decoder::Instruction& inst) {
 		case O::V_MADAK_F32:
 		case O::V_MAD_F32: return FloatTernary(inst, IR::ValueOpcode::FPMad32, false, true);
 		case O::V_FMAC_LEGACY_F32: return LegacyFloatMultiply(inst, true);
+		case O::V_LOG_CLAMP_F32:
+			return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPLog2, 0x7f7fffffu);
+		case O::V_RCP_CLAMP_F32:
+			return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPRecip32, 0x7f7fffffu);
+		case O::V_RCP_LEGACY_F32: return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPRecip32, 0u);
+		case O::V_RSQ_CLAMP_F32:
+			return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPRecipSqrt32, 0x7f7fffffu);
+		case O::V_RSQ_LEGACY_F32:
+			return FloatUnaryInfinityTo(inst, IR::ValueOpcode::FPRecipSqrt32, 0u);
 		case O::V_FMAC_F32: return FloatTernary(inst, IR::ValueOpcode::FPFma32, true, true);
 		case O::V_FMAMK_F32:
 		case O::V_FMAAK_F32:
