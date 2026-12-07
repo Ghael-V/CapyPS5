@@ -4450,20 +4450,6 @@ int KYTY_SYSV_ABI Ngs2VoiceGetPortInfo(uintptr_t voice_handle, uint32_t port, Ng
 	return OK;
 }
 
-// The rack info layout is not known; report it zeroed instead of leaving the caller's buffer as
-// it was.
-int KYTY_SYSV_ABI Ngs2RackGetInfo(uintptr_t rack_handle, void* info, size_t info_size) {
-	PRINT_NAME();
-
-	if (info == nullptr) {
-		return NGS2_ERROR_INVALID_OUT_ADDRESS;
-	}
-	LOGF("\t rack = 0x%016" PRIx64 ", info_size = %" PRIu64 "\n", static_cast<uint64_t>(rack_handle),
-	     static_cast<uint64_t>(info_size));
-	std::memset(info, 0, info_size);
-	return OK;
-}
-
 // The player's part of a sampler voice state reads as zero between PLAY and the next render.
 template <typename State>
 static void Ngs2FillSamplerState(const Ngs2VoiceInternal& voice, State& state) {
