@@ -335,12 +335,13 @@
     <string name="trophies_open">Ver trofeos</string>
     <string name="whats_new_title">Lo nuevo en la v%1$s</string>
     <string-array name="whats_new_items">
+        <item>Arreglos de fallos reportados: los juegos de Unreal Engine con reservas de memoria muy grandes vuelven a arrancar, y si la GPU deja de responder el juego se cierra al momento con un aviso en vez de quedarse congelado.</item>
         <item>GPU más rápida y estable: los comandos siguen ejecutándose mientras un fotograma espera a la pantalla, las liberaciones de memoria se agrupan y las subidas grandes pasan por un búfer compartido.</item>
         <item>Menos texturas viejas o ausentes: se refrescan cuando el juego reescribe sus bordes, los borrados de profundidad pendientes se aplican antes de leerlas y las texturas 1D ya no cierran el juego.</item>
         <item>Los compute shaders que llaman a funciones auxiliares ya no cierran el emulador; enlazarlas es un interruptor experimental.</item>
         <item>Los juegos que se cerraban al arrancar por dos instrucciones de espera exclusivas de CPU AMD ya no lo hacen, y los arreglos de alineación de memoria solo se aplican al código emulado.</item>
         <item>Audio MP3 en vídeos y voces, más arreglos del audio NGS2 y nuevas funciones del sistema que necesitaban varios juegos.</item>
-        <item>Juegos de PS4: las texturas de mapas de normales en formato UBNORM se leen bien.</item>
+        <item>Juegos de PS4: memoria como en una PS4 base, los shaders internos del driver, más instrucciones de GPU de PS4, el decodificador de audio de PS4 y otras funciones del sistema, y mapas de normales UBNORM.</item>
         <item>La configuración recomendada conoce los nuevos interruptores expertos. Unas 60 correcciones de KytyPS5, shadPS4 y FEX.</item>
     </string-array>
     <string name="option_language">Idioma de la consola</string>
