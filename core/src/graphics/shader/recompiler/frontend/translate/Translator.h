@@ -187,7 +187,7 @@ private:
 	void Integer16Mad(const Decoder::Instruction& inst, bool sign);
 	void V_MAD_U32_U16(const Decoder::Instruction& inst);
 	void V_MAD_I32_I16(const Decoder::Instruction& inst);
-	void LegacyFloatMultiply(const Decoder::Instruction& inst, bool accumulate);
+	void LegacyFloatMultiply(const Decoder::Instruction& inst, bool accumulate, bool fused);
 	void FloatUnaryInfinityTo(const Decoder::Instruction& inst, IR::ValueOpcode opcode,
 	                          uint32_t magnitude);
 	void PackedInteger16Shift(const Decoder::Instruction& inst, IR::ValueOpcode opcode,

@@ -150,7 +150,8 @@ void Translator::FloatTernary(const Decoder::Instruction& inst, IR::ValueOpcode 
 	WriteOperand(DestinationOperand(inst), ir.Emit(opcode, {args[0], args[1], args[2]}));
 }
 
-void Translator::LegacyFloatMultiply(const Decoder::Instruction& inst, bool accumulate) {
+void Translator::LegacyFloatMultiply(const Decoder::Instruction& inst, bool accumulate,
+                                     bool fused) {
 	// DX9 "legacy" rule: if either factor is +-0 the product is +0, even for inf or NaN.
 	const auto a        = IR::F32(ReadOperand(SourceAt(inst, 0), IR::Type::F32));
 	const auto b        = IR::F32(ReadOperand(SourceAt(inst, 1), IR::Type::F32));
@@ -161,8 +162,11 @@ void Translator::LegacyFloatMultiply(const Decoder::Instruction& inst, bool accu
 	IR::U32    full;
 	IR::U32    zero_case;
 	if (accumulate) {
-		const auto c = IR::F32(ReadOperand(inst.dst, IR::Type::F32));
-		full      = ir.BitCastU32(IR::F32(ir.Emit(IR::ValueOpcode::FPFma32, {a, b, c})));
+		// The VOP2 and VOP3-encoded-VOP2 forms add the destination; V_MAD_LEGACY_F32 adds SRC2.
+		const auto& addend = inst.src_count > 2u ? inst.src2 : inst.dst;
+		const auto  c      = IR::F32(ReadOperand(addend, IR::Type::F32));
+		const auto  op     = fused ? IR::ValueOpcode::FPFma32 : IR::ValueOpcode::FPMad32;
+		full      = ir.BitCastU32(IR::F32(ir.Emit(op, {a, b, c})));
 		zero_case = ir.BitCastU32(c);
 	} else {
 		full      = ir.BitCastU32(IR::F32(ir.Emit(IR::ValueOpcode::FPMul32, {a, b})));

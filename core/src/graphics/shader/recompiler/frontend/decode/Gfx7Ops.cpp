@@ -77,6 +77,9 @@ LegacyOp Vop1Legacy(uint32_t opcode) {
 
 // In VOP3 numbering.
 LegacyOp Vop3Legacy(uint32_t opcode) {
+	if (opcode == 0x140u) {
+		return {0x141u, Opcode::V_MAD_LEGACY_F32};
+	}
 	if (opcode >= 0x180u && opcode <= 0x1ffu) {
 		const auto op = Vop1Legacy(opcode - 0x180u);
 		return op.opcode == Opcode::UNKNOWN ? op : LegacyOp {op.base + 0x180u, op.opcode};
