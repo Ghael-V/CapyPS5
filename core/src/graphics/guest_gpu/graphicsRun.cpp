@@ -1441,7 +1441,8 @@ Pm4ProcessResult CommandProcessor::Process(Pm4Execution&             execution,
 	                                        : Pm4ProcessResult::Blocked;
 }
 
-void CommandProcessor::ProcessIndirectBuffer(std::span<const uint32_t> commands, bool chain) {
+void CommandProcessor::ProcessIndirectBuffer(std::span<const uint32_t> commands, bool chain,
+                                             bool conditional) {
 	EXIT_IF(g_current_execution == nullptr);
 	EXIT_IF(!g_current_execution->m_next_buffer.empty());
 	// Guest memory ends below 1 TiB (0xfc00000000). A command buffer beyond it would fault the
@@ -1457,8 +1458,9 @@ void CommandProcessor::ProcessIndirectBuffer(std::span<const uint32_t> commands,
 		Pm4TraceAnomaly("indirect buffer outside guest memory", commands.data());
 		return;
 	}
-	g_current_execution->m_next_buffer = commands;
-	g_current_execution->m_chain       = chain;
+	g_current_execution->m_next_buffer       = commands;
+	g_current_execution->m_chain             = chain;
+	g_current_execution->m_chain_conditional = conditional;
 }
 
 void CommandProcessor::SuspendPm4() {
@@ -1679,6 +1681,10 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 			continue;
 		}
 		if (execution.m_suspended) {
+			// A chain that waits is not a loop on the GPU thread alone: the guest may end it.
+			cursor.chain_mark  = nullptr;
+			cursor.chain_since = 0;
+			cursor.chain_span  = 1;
 			execution.m_suspend_header = packet_header;
 			if (execution.m_last_suspend_packet != packet) {
 				execution.m_last_suspend_packet = packet;
@@ -1692,7 +1698,44 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 		if (!execution.m_next_buffer.empty()) {
 			// Chains and taken branches reuse the fetcher; only calls retain a return cursor.
 			if (execution.m_chain) {
-				cursor = {execution.m_next_buffer};
+				BufferCursor next {execution.m_next_buffer};
+				// Adapted from AnyPS5 a2d778e2 (AnyPS5 contributors): an unconditional chain that
+				// leads back to a buffer of its own chain never ends, and the GPU thread would spin
+				// in it forever. Brent's cycle detection: the mark moves to the newest buffer after
+				// 1, 2, 4, ... chains. A taken COND_INDIRECT_BUFFER branch starts the detection over.
+				// `setprop debug.capy.ib_loop_guard 0` follows such a chain again.
+				static Common::DebugFlags::CachedValue ib_loop_guard("debug.capy.ib_loop_guard", 1);
+				if (!execution.m_chain_conditional && ib_loop_guard.Get() != 0) {
+					if (cursor.chain_mark == nullptr) {
+						cursor.chain_mark    = cursor.commands.data();
+						cursor.chain_mark_dw = cursor.commands.size();
+						cursor.chain_since   = 0;
+						cursor.chain_span    = 1;
+					}
+					if (next.commands.data() == cursor.chain_mark &&
+					    next.commands.size() == cursor.chain_mark_dw) {
+						Common::DebugFlags::NoteOnce(
+						    "CapyPS5-Pm4", reinterpret_cast<uint64_t>(next.commands.data()) ^ 0x6c6f6f70ull,
+						    "indirect buffer chain 0x%llx (%zu dwords) leads back to itself: ended",
+						    static_cast<unsigned long long>(reinterpret_cast<uint64_t>(next.commands.data())),
+						    next.commands.size());
+						Pm4TraceAnomaly("indirect buffer chain loops back to itself", packet);
+						execution.m_next_buffer = {};
+						cursor.offset_dw        = total_dw;
+						continue;
+					}
+					next.chain_mark    = cursor.chain_mark;
+					next.chain_mark_dw = cursor.chain_mark_dw;
+					next.chain_since   = cursor.chain_since + 1;
+					next.chain_span    = cursor.chain_span;
+					if (next.chain_since == next.chain_span) {
+						next.chain_mark    = next.commands.data();
+						next.chain_mark_dw = next.commands.size();
+						next.chain_since   = 0;
+						next.chain_span    = cursor.chain_span * 2;
+					}
+				}
+				cursor = next;
 			} else {
 				execution.m_buffer_stack.push_back({execution.m_next_buffer});
 			}

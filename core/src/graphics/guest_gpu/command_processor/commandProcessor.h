@@ -50,11 +50,19 @@ private:
 	struct BufferCursor {
 		std::span<const uint32_t> commands;
 		uint32_t                  offset_dw = 0;
+		// Brent's cycle detection over the unconditional INDIRECT_BUFFER chain this level follows
+		// (see ProcessPm4): the mark is a buffer of the chain, `chain_since` chains ago.
+		const uint32_t*           chain_mark    = nullptr;
+		size_t                    chain_mark_dw = 0;
+		uint32_t                  chain_since   = 0;
+		uint32_t                  chain_span    = 1;
 	};
 
 	std::vector<BufferCursor> m_buffer_stack;
 	std::span<const uint32_t> m_next_buffer;
 	bool                      m_chain         = false;
+	// The chain is a taken COND_INDIRECT_BUFFER branch (a polling loop may revisit its buffers).
+	bool                      m_chain_conditional = false;
 	bool                      m_suspended     = false;
 	bool                      m_made_progress = false;
 	uint32_t                  m_wait_retries  = 0;
@@ -179,7 +187,8 @@ public:
 	void               CountDraw();
 
 	Pm4ProcessResult Process(Pm4Execution& execution, std::span<const uint32_t> commands);
-	void             ProcessIndirectBuffer(std::span<const uint32_t> commands, bool chain);
+	void             ProcessIndirectBuffer(std::span<const uint32_t> commands, bool chain,
+	                                       bool conditional = false);
 
 	void SetFlip(const FlipInfo& flip) { m_flip = flip; }
 
