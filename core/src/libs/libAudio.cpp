@@ -332,6 +332,12 @@ LIB_DEFINE(InitAudio_1_Ajm) {
 	LIB_FUNC("7FZsbyVRM4U", Ajm::AjmBatchJobControl);
 	LIB_FUNC("jVCWcthifr8", Ajm::AjmBatchJobRun);
 	LIB_FUNC("Z9NVCesiP0Q", Ajm::AjmBatchJobRunSplit);
+	// PS4 buffer API
+	LIB_FUNC("dmDybN--Fn8", Ajm::AjmBatchJobControlBufferRa);
+	LIB_FUNC("stlghnic3Jc", Ajm::AjmBatchJobInlineBuffer);
+	LIB_FUNC("ElslOCpOIns", Ajm::AjmBatchJobRunBufferRa);
+	LIB_FUNC("7jdAXK+2fMo", Ajm::AjmBatchJobRunSplitBufferRa);
+	LIB_FUNC("fFFkk0xfGWs", Ajm::AjmBatchStartBuffer);
 	LIB_FUNC("1t3ixYNXyuc", Ajm::AjmDecAt9ParseConfigData);
 	LIB_FUNC("eDFeTyi+G3Y", Ajm::AjmDecMp3ParseFrame);
 }

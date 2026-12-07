@@ -1098,6 +1098,384 @@ int KYTY_SYSV_ABI AjmBatchJobRunSplit(AjmBatchInfo* info, uint32_t instance, uin
 	return AjmAppendJob(info, 16 * (input_buffers_num + output_buffers_num) + 32, "run-split");
 }
 
+// PS4 buffer API (sceAjmBatchJob*BufferRa / sceAjmBatchStartBuffer). The job functions encode
+// each job into the caller's batch buffer as a list of chunks and return the address past it, so
+// the batch size the game computes matches the console. sceAjmBatchStartBuffer then walks the
+// buffer and runs every job, which also covers batches that are submitted more than once.
+// Chunk layout as reverse engineered by shadPS4 (src/core/libraries/ajm/ajm_batch.cpp,
+// GPL-2.0-or-later): a 32-bit header (ident in bits 0-5, payload in bits 6-25) followed by a
+// 32-bit size or low flag word, and for buffer chunks a 64-bit address.
+namespace Ps4Batch {
+
+constexpr uint32_t IDENT_JOB                = 0;
+constexpr uint32_t IDENT_INPUT_RUN_BUF      = 1;
+constexpr uint32_t IDENT_INPUT_CONTROL_BUF  = 2;
+constexpr uint32_t IDENT_CONTROL_FLAGS      = 3;
+constexpr uint32_t IDENT_RUN_FLAGS          = 4;
+constexpr uint32_t IDENT_RETURN_ADDRESS_BUF = 6;
+constexpr uint32_t IDENT_INLINE_BUF         = 7;
+constexpr uint32_t IDENT_OUTPUT_RUN_BUF     = 17;
+constexpr uint32_t IDENT_OUTPUT_CONTROL_BUF = 18;
+
+constexpr uint32_t INSTANCE_STATISTICS = 0x80000;
+
+// Flag bits the PS4 library keeps for each job kind.
+constexpr uint64_t CONTROL_FLAGS_MASK    = 0x00006000'0000E7FFull;
+constexpr uint64_t STATISTICS_FLAGS_MASK = 0x00000000'C0018007ull;
+constexpr uint64_t RUN_FLAGS_MASK        = 0x0000E000'00001FFFull;
+
+constexpr size_t SMALL_CHUNK_SIZE  = 8;
+constexpr size_t BUFFER_CHUNK_SIZE = 16;
+
+constexpr int32_t AJM_ERROR_MALFORMED_BATCH = static_cast<int32_t>(0x80930011u);
+
+static uint32_t MakeHeader(uint32_t ident, uint32_t payload) {
+	return (ident & 0x3fu) | ((payload & 0xfffffu) << 6u);
+}
+
+static uint8_t* WriteSmall(uint8_t* p, uint32_t ident, uint32_t payload, uint32_t value) {
+	const uint32_t words[2] = {MakeHeader(ident, payload), value};
+	std::memcpy(p, words, sizeof(words));
+	return p + SMALL_CHUNK_SIZE;
+}
+
+static uint8_t* WriteBuffer(uint8_t* p, uint32_t ident, const void* address, size_t size) {
+	const uint32_t words[2] = {MakeHeader(ident, 0), static_cast<uint32_t>(size)};
+	const auto     addr     = reinterpret_cast<uint64_t>(address);
+	std::memcpy(p, words, sizeof(words));
+	std::memcpy(p + sizeof(words), &addr, sizeof(addr));
+	return p + BUFFER_CHUNK_SIZE;
+}
+
+static uint8_t* WriteFlags(uint8_t* p, uint32_t ident, uint64_t flags) {
+	return WriteSmall(p, ident, static_cast<uint32_t>(flags >> 32u), static_cast<uint32_t>(flags));
+}
+
+// Writes the job header once the body is known; returns the address past the job.
+static void* FinishJob(uint8_t* job, uint32_t instance, const uint8_t* end) {
+	const auto body = static_cast<uint32_t>(end - (job + SMALL_CHUNK_SIZE));
+	(void)WriteSmall(job, IDENT_JOB, instance, body);
+	return const_cast<uint8_t*>(end);
+}
+
+struct Job {
+	uint32_t               instance        = 0;
+	bool                   has_flags       = false;
+	bool                   run             = false;
+	uint64_t               flags           = 0;
+	std::vector<AjmBuffer> input;
+	std::vector<AjmBuffer> output;
+	AjmBuffer              control_input  = {nullptr, 0};
+	AjmBuffer              control_output = {nullptr, 0};
+};
+
+// PS4 sideband output order: result, stream, format, gapless decode, multiple frames, codec info.
+static void WriteSideband(const Job& job, AjmDecoder* decoder, const AjmGaplessState* gapless,
+                          const AjmDecodeResult& decode_result) {
+	auto*      out  = static_cast<uint8_t*>(job.control_output.address);
+	const auto size = job.control_output.size;
+	if (out == nullptr || size < AJM_SIDEBAND_RESULT_SIZE) {
+		return;
+	}
+
+	AjmSidebandResult result {decode_result.result, decode_result.internal_result};
+	std::memcpy(out, &result, sizeof(result));
+	size_t offset = AJM_SIDEBAND_RESULT_SIZE;
+
+	if ((job.flags & AJM_FLAG_SIDEBAND_STREAM) != 0 && offset + AJM_SIDEBAND_STREAM_SIZE <= size) {
+		AjmSidebandStream stream {};
+		stream.size_consumed         = AjmClampInt32(decode_result.input_consumed);
+		stream.size_produced         = AjmClampInt32(decode_result.output_written);
+		stream.total_decoded_samples = decode_result.total_decoded_samples;
+		std::memcpy(out + offset, &stream, sizeof(stream));
+		offset += AJM_SIDEBAND_STREAM_SIZE;
+	}
+	if ((job.flags & AJM_FLAG_SIDEBAND_FORMAT) != 0 && offset + AJM_SIDEBAND_FORMAT_SIZE <= size) {
+		std::memcpy(out + offset, &decode_result.format, AJM_SIDEBAND_FORMAT_SIZE);
+		offset += AJM_SIDEBAND_FORMAT_SIZE;
+	}
+	if ((job.flags & AJM_FLAG_SIDEBAND_GAPLESS) != 0 && offset + AJM_SIDEBAND_GAPLESS_SIZE <= size) {
+		AjmSidebandGaplessDecode current {};
+		if (gapless != nullptr) {
+			current = gapless->current;
+		}
+		std::memcpy(out + offset, &current, AJM_SIDEBAND_GAPLESS_SIZE);
+		offset += AJM_SIDEBAND_GAPLESS_SIZE;
+	}
+	if (job.run && (job.flags & AJM_FLAG_RUN_MULTIPLE_FRAMES) != 0 &&
+	    offset + AJM_SIDEBAND_MFRAME_SIZE <= size) {
+		AjmSidebandMFrame mframe {decode_result.frames, 0};
+		std::memcpy(out + offset, &mframe, sizeof(mframe));
+		offset += AJM_SIDEBAND_MFRAME_SIZE;
+	}
+	if (job.run && (job.flags & AJM_FLAG_RUN_GET_CODEC_INFO) != 0 && decoder != nullptr &&
+	    offset < size) {
+		decoder->WriteCodecInfo(out + offset, size - offset, decode_result);
+	}
+}
+
+static void RunJob(const Job& job) {
+	if (job.instance == INSTANCE_STATISTICS) {
+		AjmWriteResult(job.control_output.address, job.control_output.size);
+		return;
+	}
+
+	if (!job.run) {
+		AjmDecoder*      decoder = nullptr;
+		AjmGaplessState* gapless = nullptr;
+		const auto       result =
+		    AjmControlInstance(job.instance, job.flags, job.control_input.address,
+		                       job.control_input.size, &decoder, &gapless);
+		WriteSideband(job, decoder, gapless, result);
+		return;
+	}
+
+	const bool      multiple_frames = (job.flags & AJM_FLAG_RUN_MULTIPLE_FRAMES) != 0;
+	AjmDecodeResult result {};
+	if (job.input.size() == 1 && job.output.size() <= 1) {
+		const auto output = job.output.empty() ? AjmBuffer {nullptr, 0} : job.output[0];
+		result = AjmDecodeInstance(job.instance, job.input[0].address, job.input[0].size,
+		                           output.address, output.size, multiple_frames);
+	} else {
+		result = AjmDecodeSplitInstance(job.instance, job.input.data(), job.input.size(),
+		                                job.output.data(), job.output.size(), multiple_frames);
+	}
+	AjmDecoder*      decoder = nullptr;
+	AjmGaplessState* gapless = nullptr;
+	(void)AjmGetInstanceFormat(job.instance, nullptr, &decoder, &gapless);
+	WriteSideband(job, decoder, gapless, result);
+}
+
+static bool ReadWords(const uint8_t* p, const uint8_t* end, size_t size, uint32_t words[2]) {
+	if (p > end || static_cast<size_t>(end - p) < size) {
+		return false;
+	}
+	std::memcpy(words, p, sizeof(uint32_t) * 2);
+	return true;
+}
+
+static AjmBuffer ReadBufferChunk(const uint8_t* p, uint32_t size) {
+	uint64_t addr = 0;
+	std::memcpy(&addr, p + sizeof(uint32_t) * 2, sizeof(addr));
+	return {reinterpret_cast<void*>(addr), size};
+}
+
+// Parses the body of one job; returns false on an unknown or truncated chunk.
+static bool ParseJob(const uint8_t* p, const uint8_t* end, Job* job, const uint8_t** bad) {
+	while (p < end) {
+		uint32_t words[2] {};
+		if (!ReadWords(p, end, SMALL_CHUNK_SIZE, words)) {
+			*bad = p;
+			return false;
+		}
+		const auto ident = words[0] & 0x3fu;
+		switch (ident) {
+			case IDENT_CONTROL_FLAGS:
+			case IDENT_RUN_FLAGS:
+				job->has_flags = true;
+				job->run       = ident == IDENT_RUN_FLAGS;
+				job->flags     = (static_cast<uint64_t>((words[0] >> 6u) & 0xfffffu) << 32u) | words[1];
+				p += SMALL_CHUNK_SIZE;
+				break;
+			case IDENT_INPUT_RUN_BUF:
+			case IDENT_INPUT_CONTROL_BUF:
+			case IDENT_RETURN_ADDRESS_BUF:
+			case IDENT_OUTPUT_RUN_BUF:
+			case IDENT_OUTPUT_CONTROL_BUF: {
+				if (!ReadWords(p, end, BUFFER_CHUNK_SIZE, words)) {
+					*bad = p;
+					return false;
+				}
+				const auto buffer = ReadBufferChunk(p, words[1]);
+				if (ident == IDENT_INPUT_RUN_BUF) {
+					job->input.push_back(buffer);
+				} else if (ident == IDENT_OUTPUT_RUN_BUF) {
+					job->output.push_back(buffer);
+				} else if (ident == IDENT_INPUT_CONTROL_BUF) {
+					job->control_input = buffer;
+				} else if (ident == IDENT_OUTPUT_CONTROL_BUF) {
+					job->control_output = buffer;
+				}
+				p += BUFFER_CHUNK_SIZE;
+				break;
+			}
+			default: *bad = p; return false;
+		}
+	}
+	if (!job->has_flags || (job->run && job->input.empty())) {
+		*bad = p;
+		return false;
+	}
+	return true;
+}
+
+} // namespace Ps4Batch
+
+void* KYTY_SYSV_ABI AjmBatchJobControlBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                               const void* sideband_input, size_t sideband_input_size,
+                                               void* sideband_output, size_t sideband_output_size,
+                                               const void* return_address) {
+	PRINT_NAME();
+	using namespace Ps4Batch;
+	if (buffer == nullptr) {
+		return nullptr;
+	}
+
+	flags &= (instance == INSTANCE_STATISTICS ? STATISTICS_FLAGS_MASK : CONTROL_FLAGS_MASK);
+	auto* job = static_cast<uint8_t*>(buffer);
+	auto* p   = job + SMALL_CHUNK_SIZE;
+	if (return_address != nullptr) {
+		p = WriteBuffer(p, IDENT_RETURN_ADDRESS_BUF, return_address, 0);
+	}
+	p = WriteBuffer(p, IDENT_INPUT_CONTROL_BUF, sideband_input, sideband_input_size);
+	p = WriteFlags(p, IDENT_CONTROL_FLAGS, flags);
+	p = WriteBuffer(p, IDENT_OUTPUT_CONTROL_BUF, sideband_output, sideband_output_size);
+
+	LOGF("\t instance = 0x%08" PRIx32 ", flags = 0x%016" PRIx64 ", input_size = 0x%016" PRIx64
+	     ", output_size = 0x%016" PRIx64 "\n",
+	     instance, flags, static_cast<uint64_t>(sideband_input_size),
+	     static_cast<uint64_t>(sideband_output_size));
+	return FinishJob(job, instance, p);
+}
+
+void* KYTY_SYSV_ABI AjmBatchJobInlineBuffer(void* buffer, const void* data_input, size_t data_input_size,
+                                            const void** batch_address) {
+	PRINT_NAME();
+	using namespace Ps4Batch;
+	if (buffer == nullptr) {
+		return nullptr;
+	}
+
+	const auto aligned = (data_input_size + 7u) & ~static_cast<size_t>(7u);
+	auto*      chunk   = static_cast<uint8_t*>(buffer);
+	auto*      data    = WriteSmall(chunk, IDENT_INLINE_BUF, 0, static_cast<uint32_t>(aligned));
+	if (data_input != nullptr && data_input_size != 0) {
+		std::memcpy(data, data_input, data_input_size);
+	}
+	if (batch_address != nullptr) {
+		*batch_address = data;
+	}
+	return data + aligned;
+}
+
+void* KYTY_SYSV_ABI AjmBatchJobRunBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                           const void* data_input, size_t data_input_size,
+                                           void* data_output, size_t data_output_size,
+                                           void* sideband_output, size_t sideband_output_size,
+                                           const void* return_address) {
+	PRINT_NAME();
+	using namespace Ps4Batch;
+	if (buffer == nullptr) {
+		return nullptr;
+	}
+
+	flags &= RUN_FLAGS_MASK;
+	auto* job = static_cast<uint8_t*>(buffer);
+	auto* p   = job + SMALL_CHUNK_SIZE;
+	if (return_address != nullptr) {
+		p = WriteBuffer(p, IDENT_RETURN_ADDRESS_BUF, return_address, 0);
+	}
+	p = WriteBuffer(p, IDENT_INPUT_RUN_BUF, data_input, data_input_size);
+	p = WriteFlags(p, IDENT_RUN_FLAGS, flags);
+	p = WriteBuffer(p, IDENT_OUTPUT_RUN_BUF, data_output, data_output_size);
+	p = WriteBuffer(p, IDENT_OUTPUT_CONTROL_BUF, sideband_output, sideband_output_size);
+
+	LOGF("\t instance = 0x%08" PRIx32 ", flags = 0x%016" PRIx64 ", input_size = 0x%016" PRIx64
+	     ", output_size = 0x%016" PRIx64 "\n",
+	     instance, flags, static_cast<uint64_t>(data_input_size),
+	     static_cast<uint64_t>(data_output_size));
+	return FinishJob(job, instance, p);
+}
+
+void* KYTY_SYSV_ABI AjmBatchJobRunSplitBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                                const AjmBuffer* input_buffers, size_t input_buffers_num,
+                                                const AjmBuffer* output_buffers,
+                                                size_t output_buffers_num, void* sideband_output,
+                                                size_t sideband_output_size, const void* return_address) {
+	PRINT_NAME();
+	using namespace Ps4Batch;
+	if (buffer == nullptr) {
+		return nullptr;
+	}
+
+	flags &= RUN_FLAGS_MASK;
+	auto* job = static_cast<uint8_t*>(buffer);
+	auto* p   = job + SMALL_CHUNK_SIZE;
+	if (return_address != nullptr) {
+		p = WriteBuffer(p, IDENT_RETURN_ADDRESS_BUF, return_address, 0);
+	}
+	for (size_t i = 0; i < input_buffers_num && input_buffers != nullptr; i++) {
+		p = WriteBuffer(p, IDENT_INPUT_RUN_BUF, input_buffers[i].address, input_buffers[i].size);
+	}
+	p = WriteFlags(p, IDENT_RUN_FLAGS, flags);
+	for (size_t i = 0; i < output_buffers_num && output_buffers != nullptr; i++) {
+		p = WriteBuffer(p, IDENT_OUTPUT_RUN_BUF, output_buffers[i].address, output_buffers[i].size);
+	}
+	p = WriteBuffer(p, IDENT_OUTPUT_CONTROL_BUF, sideband_output, sideband_output_size);
+
+	LOGF("\t instance = 0x%08" PRIx32 ", flags = 0x%016" PRIx64 ", inputs = %" PRIu64
+	     ", outputs = %" PRIu64 "\n",
+	     instance, flags, static_cast<uint64_t>(input_buffers_num),
+	     static_cast<uint64_t>(output_buffers_num));
+	return FinishJob(job, instance, p);
+}
+
+// Runs the jobs synchronously, so the batch is complete when it returns and sceAjmBatchWait
+// succeeds at once, as for sceAjmBatchStart.
+int KYTY_SYSV_ABI AjmBatchStartBuffer(uint32_t context, const void* batch_buffer, uint32_t batch_size,
+                                      int priority, AjmBatchError* error, uint32_t* batch) {
+	PRINT_NAME();
+	using namespace Ps4Batch;
+
+	LOGF("\t context = %" PRIu32 ", buffer = 0x%016" PRIx64 ", size = 0x%08" PRIx32
+	     ", priority = %d\n",
+	     context, reinterpret_cast<uint64_t>(batch_buffer), batch_size, priority);
+
+	if (batch == nullptr) {
+		return AJM_ERROR_INVALID_PARAMETER;
+	}
+	*batch = 0xffffffffu;
+	if (error != nullptr) {
+		std::memset(error, 0, sizeof(AjmBatchError));
+	}
+	if (batch_buffer == nullptr || batch_size == 0) {
+		return AJM_ERROR_INVALID_PARAMETER;
+	}
+
+	const auto* begin = static_cast<const uint8_t*>(batch_buffer);
+	const auto* end   = begin + batch_size;
+	const auto* p     = begin;
+	while (p < end) {
+		uint32_t       words[2] {};
+		const uint8_t* bad = p;
+		bool           ok  = ReadWords(p, end, SMALL_CHUNK_SIZE, words);
+		const auto     body_size = words[1];
+		const auto*    body      = p + SMALL_CHUNK_SIZE;
+		ok = ok && static_cast<size_t>(end - body) >= body_size;
+		if (ok && (words[0] & 0x3fu) == IDENT_INLINE_BUF) {
+			p = body + body_size;
+			continue;
+		}
+		Job job {};
+		job.instance = (words[0] >> 6u) & 0xfffffu;
+		ok = ok && (words[0] & 0x3fu) == IDENT_JOB && ParseJob(body, body + body_size, &job, &bad);
+		if (!ok) {
+			LOGF("\t malformed batch at offset 0x%" PRIx64 "\n", static_cast<uint64_t>(bad - begin));
+			if (error != nullptr) {
+				error->error_code = AJM_ERROR_MALFORMED_BATCH;
+				error->job_addr   = p;
+				error->cmd_offset = static_cast<uint32_t>(bad - p);
+			}
+			return AJM_ERROR_MALFORMED_BATCH;
+		}
+		RunJob(job);
+		p = body + body_size;
+	}
+
+	*batch = g_ajm_next_batch.fetch_add(1, std::memory_order_relaxed);
+	return OK;
+}
+
 const char* KYTY_SYSV_ABI AjmStrError(int error) {
 	PRINT_NAME();
 	LOGF("\t error = %d\n", error);

@@ -238,6 +238,25 @@ int KYTY_SYSV_ABI AjmBatchJobRunSplit(AjmBatchInfo* info, uint32_t instance, uin
                                       const AjmBuffer* input_buffers, size_t input_buffers_num,
                                       const AjmBuffer* output_buffers, size_t output_buffers_num,
                                       void* sideband_output, size_t sideband_output_size);
+// PS4 buffer API
+void* KYTY_SYSV_ABI AjmBatchJobControlBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                               const void* sideband_input, size_t sideband_input_size,
+                                               void* sideband_output, size_t sideband_output_size,
+                                               const void* return_address);
+void* KYTY_SYSV_ABI AjmBatchJobInlineBuffer(void* buffer, const void* data_input, size_t data_input_size,
+                                            const void** batch_address);
+void* KYTY_SYSV_ABI AjmBatchJobRunBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                           const void* data_input, size_t data_input_size,
+                                           void* data_output, size_t data_output_size,
+                                           void* sideband_output, size_t sideband_output_size,
+                                           const void* return_address);
+void* KYTY_SYSV_ABI AjmBatchJobRunSplitBufferRa(void* buffer, uint32_t instance, uint64_t flags,
+                                                const AjmBuffer* input_buffers, size_t input_buffers_num,
+                                                const AjmBuffer* output_buffers,
+                                                size_t output_buffers_num, void* sideband_output,
+                                                size_t sideband_output_size, const void* return_address);
+int KYTY_SYSV_ABI AjmBatchStartBuffer(uint32_t context, const void* batch_buffer, uint32_t batch_size,
+                                      int priority, AjmBatchError* error, uint32_t* batch);
 int KYTY_SYSV_ABI AjmDecAt9ParseConfigData(const void*              config_data,
                                            AjmDecAt9ConfigDataInfo* config_info);
 int KYTY_SYSV_ABI AjmDecMp3ParseFrame(const void* bitstream, size_t size, int parse_ofl,
