@@ -17,6 +17,9 @@ constexpr DispatchTableEntry OpDispatch_SecondaryModRMTables[] = {
   // REG /7
   {((3 << 3) | 0), 1, &OpDispatchBuilder::PermissionRestrictedOp},
   {((3 << 3) | 1), 1, &OpDispatchBuilder::RDTSCPOp},
+  // CapyPS5: MONITORX is a NOP and MWAITX a PAUSE (see MWAITXOp).
+  {((3 << 3) | 2), 1, &OpDispatchBuilder::NOPOp},
+  {((3 << 3) | 3), 1, &OpDispatchBuilder::MWAITXOp},
   {((3 << 3) | 4), 1, &OpDispatchBuilder::CLZeroOp},
 };
 

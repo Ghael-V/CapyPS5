@@ -5053,6 +5053,13 @@ void OpDispatchBuilder::UMWaitOp(OpcodeArgs) {
   }
 }
 
+// CapyPS5: Zen 2 runs AMD MONITORX/MWAITX in user mode. MWAITX may return at any time and needs
+// no armed monitor, so MONITORX is a NOP and MWAITX a PAUSE; neither changes registers or flags.
+// Our CPUID does not advertise MONITORX, but some guest code uses it unconditionally.
+void OpDispatchBuilder::MWAITXOp(OpcodeArgs) {
+  _Yield();
+}
+
 void OpDispatchBuilder::CLZeroOp(OpcodeArgs) {
   if (!CTX->HostFeatures.SupportsCLZERO) {
     UnimplementedOp(Op);
