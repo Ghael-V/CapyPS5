@@ -124,6 +124,22 @@ static KYTY_SYSV_ABI int UserServiceGetUserNumber(int user_id, int32_t* number) 
 	return OK;
 }
 
+// PS4 user colour (0 blue, 1 red, 2 green, 3 pink). The only user is player 1, which is blue.
+static KYTY_SYSV_ABI int UserServiceGetUserColor(int user_id, int32_t* color) {
+	PRINT_NAME();
+
+	if (color == nullptr) {
+		return USER_SERVICE_ERROR_INVALID_ARGUMENT;
+	}
+	if (user_id != Config::GetUserId()) {
+		return USER_SERVICE_ERROR_NOT_LOGGED_IN;
+	}
+
+	*color = 0;
+
+	return OK;
+}
+
 static KYTY_SYSV_ABI int UserServiceGetGamePresets(int user_id, UserServiceGamePresets* presets) {
 	PRINT_NAME();
 
@@ -271,6 +287,7 @@ LIB_DEFINE(InitUserService_1) {
 	LIB_FUNC("1xxcMiGu2fo", UserService::UserServiceGetUserName);
 	LIB_FUNC("bwFjS+bX9mA", UserService::UserServiceGetUserNumber);
 	LIB_FUNC("qbwy0Ub8b3M", UserService::UserServiceGetUserNumber);
+	LIB_FUNC("lUoqwTQu4Go", UserService::UserServiceGetUserColor);
 	LIB_FUNC("-sD02mFDBh4", UserService::UserServiceGetGamePresets);
 	LIB_FUNC("woNpu+45RLk", UserService::UserServiceGetAgeLevel);
 	LIB_FUNC("rnEhHqG-4xo", UserService::UserServiceGetAccessibilityChatTranscription);
