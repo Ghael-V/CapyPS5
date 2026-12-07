@@ -754,6 +754,22 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 #if defined(__ANDROID__)
 			__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", buf);
 #endif
+			// The x86 bytes around the guest instruction, so a report shows which instruction the
+			// JIT stopped on (the host code below is the translation).
+			if (IsReadableRange(guest_rip - 16, 32)) {
+				const auto* guest_code = reinterpret_cast<const uint8_t*>(guest_rip - 16);
+				std::string guest_hex  = "guest code (rip-16 .. rip+16):";
+				for (int i = 0; i < 32; i++) {
+					char byte_buf[8];
+					std::snprintf(byte_buf, sizeof(byte_buf), i == 16 ? " [%02x" : " %02x", guest_code[i]);
+					guest_hex += byte_buf;
+				}
+				guest_hex += " ...";
+				std::printf("%s\n", guest_hex.c_str());
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", guest_hex.c_str());
+#endif
+			}
 		}
 		if (IsReadableRange(info->exception_address - 48, 96)) {
 			const auto* code = reinterpret_cast<const uint8_t*>(info->exception_address - 48);
