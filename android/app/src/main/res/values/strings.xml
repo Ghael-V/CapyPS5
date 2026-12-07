@@ -417,6 +417,15 @@
     <string name="ai_config_update_app">This version of CapyPS5 no longer gets recommendations. Update CapyPS5.</string>
     <string name="ai_config_unavailable">Recommendations are not available right now. Try again later.</string>
     <string name="ai_config_server_error">The server could not answer (%1$s).</string>
+    <string name="ai_setting_tso_half_barrier">Ordered patched unaligned accesses</string>
+    <string name="ai_setting_htile_clear_strict">Strict depth clear detection</string>
+    <string name="ai_setting_edge_hash">Refresh textures on edge writes</string>
+    <string name="ai_setting_htile_alias_clear">Depth clear before texture reads</string>
+    <string name="ai_setting_view_usage_mask">Mask unsupported view usages</string>
+    <string name="ai_setting_ib_loop_guard">GPU command loop guard</string>
+    <string name="ai_setting_audiodec_mp3">MP3 audio decoding</string>
+    <string name="ai_setting_host_1d_as_2d">1D textures as 2D images</string>
+    <string name="ai_setting_subgroup_clock">Shader clock fallback</string>
     <string name="ai_setting_async_readback">Asynchronous GPU readback</string>
     <string name="ai_setting_audio2_push_unreserved">AudioOut2 push without reservation</string>
     <string name="ai_setting_batch_submits">Batch GPU submissions</string>

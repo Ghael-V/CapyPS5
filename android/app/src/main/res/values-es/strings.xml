@@ -381,6 +381,15 @@
     <string name="ai_config_update_app">Esta versión de CapyPS5 ya no recibe recomendaciones. Actualiza CapyPS5.</string>
     <string name="ai_config_unavailable">Las recomendaciones no están disponibles ahora mismo. Inténtalo más tarde.</string>
     <string name="ai_config_server_error">El servidor no pudo responder (%1$s).</string>
+    <string name="ai_setting_tso_half_barrier">Orden en accesos no alineados parcheados</string>
+    <string name="ai_setting_htile_clear_strict">Detección estricta de borrados de profundidad</string>
+    <string name="ai_setting_edge_hash">Refrescar texturas al escribir en sus bordes</string>
+    <string name="ai_setting_htile_alias_clear">Borrado de profundidad antes de leerla como textura</string>
+    <string name="ai_setting_view_usage_mask">Quitar usos de vista no soportados</string>
+    <string name="ai_setting_ib_loop_guard">Protección contra bucles de comandos de GPU</string>
+    <string name="ai_setting_audiodec_mp3">Decodificación de audio MP3</string>
+    <string name="ai_setting_host_1d_as_2d">Texturas 1D como imágenes 2D</string>
+    <string name="ai_setting_subgroup_clock">Reloj de shaders alternativo</string>
     <string name="ai_setting_async_readback">Lectura asíncrona de la GPU</string>
     <string name="ai_setting_audio2_push_unreserved">AudioOut2: enviar sin reserva</string>
     <string name="ai_setting_batch_submits">Agrupar envíos a la GPU</string>

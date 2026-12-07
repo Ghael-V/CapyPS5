@@ -131,6 +131,14 @@
    "description": "AudioOut2: commit a grain on a push without a reservation, as before the fix, for games that push without advancing."
   },
   {
+   "key": "audiodec_mp3",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Decode MP3 audio requested through the game audio decoder (movies, voice). On by default. Off gives silence instead, for a game where MP3 decoding misbehaves."
+  },
+  {
    "key": "batch_submits",
    "tier": "allow",
    "type": "bool",
@@ -221,6 +229,14 @@
    "default": "true",
    "source": "hidden",
    "description": "Use the feedback-loop layout when draws alternate between sampling and writing depth/stencil, instead of ending the pass at every draw. Off splits the pass (slower)."
+  },
+  {
+   "key": "edge_hash",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Refresh a texture when the game rewrites memory at its first or last page. On by default: fixes stale textures. Off only if a game stutters from refreshes."
   },
   {
    "key": "eop_flush",
@@ -319,6 +335,22 @@
    "description": "Cache small guest memory reads per thread."
   },
   {
+   "key": "host_1d_as_2d",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "1D textures are created as 2D images one texel high. On by default: fixes crashes with 1D depth textures and enables 1D gathers. Off restores the old 1D path."
+  },
+  {
+   "key": "htile_alias_clear",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Apply a pending depth clear before a depth buffer is read as a texture. On by default: fixes stale depth reads. Off restores the old behaviour."
+  },
+  {
    "key": "htile_clear_exact",
    "tier": "allow",
    "type": "int",
@@ -341,6 +373,22 @@
    ],
    "source": "hidden",
    "description": "Treat only a write of exactly the live HTile range as a depth metadata clear. Default PS5 games; Off is the old rule (can hang the GPU or leave buffers unfilled); PS4 sizes are estimated."
+  },
+  {
+   "key": "htile_clear_strict",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Do not treat a compute dispatch that also writes ordinary memory as a depth (HTile) clear. On by default: fixes dropped writes and GPU hangs. Off only if a game loses depth clears."
+  },
+  {
+   "key": "ib_loop_guard",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Stop a GPU command chain that loops back on itself instead of hanging. On by default. Off only for a game that relies on such a loop and still runs."
   },
   {
    "key": "image_readback",
@@ -423,10 +471,26 @@
   {
    "key": "movrel_prune",
    "tier": "allow",
-   "type": "bool",
-   "default": "true",
+   "type": "int",
+   "default": "1",
+   "min": "0",
+   "max": "2",
+   "enum": [
+    {
+     "name": "Off",
+     "value": 0
+    },
+    {
+     "name": "Folded in constant propagation",
+     "value": 1
+    },
+    {
+     "name": "Separate pruning pass",
+     "value": 2
+    }
+   ],
    "source": "hidden",
-   "description": "Fold register-index comparisons in shaders (constant propagation). Off keeps the comparisons, for shaders that compute wrong after folding."
+   "description": "Prune register-index candidates in shaders. 1 (default) folds them in constant propagation; 2 uses the separate upstream pruning pass (smaller shaders, less tested); 0 keeps every candidate, for shaders that compute wrong after pruning."
   },
   {
    "key": "ngs2_at9_delay",
@@ -581,6 +645,14 @@
    "description": "Size of the per-draw stream ring in MiB (read at start). Larger can reduce GPU waits; 128+ broke geometry in Asterix XXL2."
   },
   {
+   "key": "subgroup_clock",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Use the GPU subgroup clock for shader time reads when the device has no device clock. On by default: avoids shaders that wait on a frozen clock."
+  },
+  {
    "key": "suspend_early",
    "tier": "allow",
    "type": "bool",
@@ -607,12 +679,28 @@
    "description": "Emulate x86 TSO memory ordering for guest loads and stores (on by default). Turning it off makes CPU emulation faster but breaks lock-free code: Unreal Engine games crash in their task graph. Only suggest off for a non-Unreal game that is CPU-bound and known to be stable without it."
   },
   {
+   "key": "tso_half_barrier",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "With TSO on (default), keep memory ordering when an unaligned guest access is patched (adds a barrier). Off is the old behaviour and may be slightly faster; only for a game that is stable without it."
+  },
+  {
    "key": "unmap_finish",
    "tier": "allow",
    "type": "bool",
    "default": "false",
    "source": "hidden",
    "description": "Wait for the whole GPU before memory the GPU used is unmapped. Off (default) waits only for GPU-written data; on is the older, slow behaviour (Monster Boy at 14 FPS)."
+  },
+  {
+   "key": "view_usage_mask",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Drop image view usages the view format does not support. On by default: avoids invalid views on some formats. Off only if a driver mishandles it."
   },
   {
    "key": "wait_us",

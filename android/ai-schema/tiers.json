@@ -2,6 +2,7 @@
  "_doc": "Tiers for the AI per-game config. allow = the AI may change it; risky = only with a curated precedent, shown as experimental; preference = the player's taste, the AI never changes it; never = the AI never changes it. Keys missing here are never. See README.md.",
  "schema_version": 1,
  "allow": [
+  "tso_half_barrier", "htile_clear_strict", "edge_hash", "htile_alias_clear", "view_usage_mask", "ib_loop_guard", "audiodec_mp3", "host_1d_as_2d", "subgroup_clock",
   "res_scale", "async_pipelines", "shadow_scale", "no_early_z",
   "suspend_early", "draw_window_reuse", "resolve_cache", "image_readback", "htile_clear_exact",
   "movrel_prune", "guarded_desc", "color_compare", "depth_color_direct_copy",
@@ -53,6 +54,8 @@
   "verbose": "logging", "frame_trace": "logging"
  },
  "types": {
+  "movrel_prune": {"type": "int", "min": 0, "max": 2, "enum": [
+   {"name": "Off", "value": 0}, {"name": "Folded in constant propagation", "value": 1}, {"name": "Separate pruning pass", "value": 2}]},
   "image_readback": {"type": "int", "min": 0, "max": 2, "enum": [
    {"name": "Off", "value": 0}, {"name": "PS5 games", "value": 1}, {"name": "PS5 and PS4 games", "value": 2}]},
   "htile_clear_exact": {"type": "int", "min": 0, "max": 2, "enum": [
@@ -72,6 +75,15 @@
   "wait_us": {"type": "int", "min": 100000, "max": 10000000, "default": 1000000}
  },
  "descriptions": {
+  "tso_half_barrier": "With TSO on (default), keep memory ordering when an unaligned guest access is patched (adds a barrier). Off is the old behaviour and may be slightly faster; only for a game that is stable without it.",
+  "htile_clear_strict": "Do not treat a compute dispatch that also writes ordinary memory as a depth (HTile) clear. On by default: fixes dropped writes and GPU hangs. Off only if a game loses depth clears.",
+  "edge_hash": "Refresh a texture when the game rewrites memory at its first or last page. On by default: fixes stale textures. Off only if a game stutters from refreshes.",
+  "htile_alias_clear": "Apply a pending depth clear before a depth buffer is read as a texture. On by default: fixes stale depth reads. Off restores the old behaviour.",
+  "view_usage_mask": "Drop image view usages the view format does not support. On by default: avoids invalid views on some formats. Off only if a driver mishandles it.",
+  "ib_loop_guard": "Stop a GPU command chain that loops back on itself instead of hanging. On by default. Off only for a game that relies on such a loop and still runs.",
+  "audiodec_mp3": "Decode MP3 audio requested through the game audio decoder (movies, voice). On by default. Off gives silence instead, for a game where MP3 decoding misbehaves.",
+  "host_1d_as_2d": "1D textures are created as 2D images one texel high. On by default: fixes crashes with 1D depth textures and enables 1D gathers. Off restores the old 1D path.",
+  "subgroup_clock": "Use the GPU subgroup clock for shader time reads when the device has no device clock. On by default: avoids shaders that wait on a frozen clock.",
   "res_scale": "Internal resolution per axis, in thousandths (500 = half width and height, a quarter of the pixels). Lower relieves the GPU; a few games draw wrong at lower scales. Unreal Engine games default to 25 % unless the game has its own value.",
   "async_pipelines": "Compile shaders in the background. Avoids stutter; an object may take a moment to appear. Off compiles every pipeline before drawing.",
   "shadow_scale": "Shadow map size in thousandths, independent of the internal resolution. Lower is faster; shadows get softer or blockier. No effect on engines that draw shadows with compute (Unreal Engine 5).",
@@ -81,7 +93,7 @@
   "resolve_cache": "Skip texture and render-target resolves whose source and registers did not change (PS5 games only). Less GPU work in games that repeat the same resolves.",
   "image_readback": "Download GPU-written images before the CPU reads their memory. Fixes effects the CPU computes from GPU output (black indirect lighting in Unreal Engine 4); costs GPU waits.",
   "htile_clear_exact": "Treat only a write of exactly the live HTile range as a depth metadata clear. Default PS5 games; Off is the old rule (can hang the GPU or leave buffers unfilled); PS4 sizes are estimated.",
-  "movrel_prune": "Fold register-index comparisons in shaders (constant propagation). Off keeps the comparisons, for shaders that compute wrong after folding.",
+  "movrel_prune": "Prune register-index candidates in shaders. 1 (default) folds them in constant propagation; 2 uses the separate upstream pruning pass (smaller shaders, less tested); 0 keeps every candidate, for shaders that compute wrong after pruning.",
   "guarded_desc": "Track descriptors of writable shaders without a GPU phi. Off restores the phi for every descriptor (older, slower, for shaders that bind the wrong resource).",
   "color_compare": "Emulate depth-compare sampling of color textures with gather and sample. Off keeps the undefined native compare (older behaviour).",
   "depth_color_direct_copy": "Copy between depth and matching color images directly (Vulkan maintenance8) instead of through a buffer. Off always uses the buffer path.",
