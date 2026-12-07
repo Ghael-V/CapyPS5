@@ -264,9 +264,9 @@ void SetAddressFoldMask(uint64_t mask);
  * code is translated. The hook receives the table address for the JIT. */
 bool EnableGuestRemap();
 void SetGuestRemapHook(AddressFoldHook hook);
-/** Caps the direct memory reported to the game (a PS4 has less than the PS5 sized backing).
- * Call before the memory subsystem starts. */
-void SetDirectMemoryLimit(uint64_t size);
+/** Sizes direct memory as a base PS4 gives it to the title whose SceProcParam is at `proc_param`
+ * (0 if it has none). Call once the main program is relocated, before guest code allocates. */
+void ConfigurePs4DirectMemory(uint64_t proc_param);
 /** Guest ranges above the fold mask that games really use (reservations placed at their folded
  * address). Emulator functions receive raw guest pointers, so their arguments inside these
  * windows are folded on entry. */

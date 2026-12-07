@@ -97,6 +97,10 @@ RenderContext& GetRenderContext() {
 	return *g_renderer;
 }
 
+void ReleaseGen5DriverMemory() {
+	Gen5Driver::ReleaseDmem();
+}
+
 void Shutdown() {
 	EXIT_IF(g_renderer == nullptr);
 	g_renderer->ShutdownGpu();

@@ -36,6 +36,10 @@ struct Lifecycle {
 
 void GraphicsDbgDumpDcb(const char* type, uint32_t num_dw, const uint32_t* cmd_buffer);
 
+// Gives back the direct memory the PS5 graphics driver reserves at startup: a PS4 title's driver
+// takes none of its direct memory. Call before guest code runs.
+void ReleaseGen5DriverMemory();
+
 // The renderer both GPU drivers submit to: AGC (PS5) and GNM (PS4 backward compatibility).
 [[nodiscard]] RenderContext& GetRenderContext();
 

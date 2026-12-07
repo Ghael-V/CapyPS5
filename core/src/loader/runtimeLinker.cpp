@@ -1473,6 +1473,11 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	RelocateAll();
+	// The process parameters size a PS4 title's direct memory; read them relocated, before libc's
+	// startup allocates.
+	if (MainProgramIsPs4()) {
+		Libs::LibKernel::Memory::ConfigurePs4DirectMemory(GetProcParam());
+	}
 
 	if (!game_patch.empty()) {
 		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),

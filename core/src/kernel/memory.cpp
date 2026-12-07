@@ -83,7 +83,7 @@ constexpr uint64_t DEFAULT_FLEXIBLE_MEMORY_SIZE = 1ull * 1024ull * 1024ull * 102
 
 static uint64_t                      g_flexible_memory_size        = DEFAULT_FLEXIBLE_MEMORY_SIZE;
 static bool                          g_flexible_memory_size_frozen = false;
-// Direct memory reported to the game, 0 for all of the backing (see SetDirectMemoryLimit).
+// Direct memory reported to the game, 0 for all of the backing (see ConfigurePs4DirectMemory).
 static uint64_t                      g_direct_memory_limit         = 0;
 static Graphics::RenderContext*       g_gpu_resources               = nullptr;
 
@@ -255,11 +255,6 @@ uint64_t FoldGuestAddress(uint64_t vaddr) {
 
 void SetGuestRemapHook(AddressFoldHook hook) {
 	g_remap_hook = hook;
-}
-
-void SetDirectMemoryLimit(uint64_t size) {
-	EXIT_IF(g_flexible_memory_size_frozen);
-	g_direct_memory_limit = size;
 }
 
 void SetAddressFoldHook(AddressFoldHook hook) {
@@ -926,6 +921,8 @@ public:
 	          VirtualMemory::Mode* mode, GpuAccessMode* gpu_mode);
 	bool Find(uint64_t phys_addr, bool next, PhysicalMemory::AllocatedBlock* out);
 	bool CanMapDirect(uint64_t phys_addr, size_t len);
+	// Lowers Size() to `size`; fails if anything is allocated above it.
+	bool Shrink(uint64_t size);
 	bool ReleasePoolExpansion(uint64_t phys_addr, size_t len);
 	bool GetAllocatedSpan(uint64_t phys_addr, size_t len, bool skip_gaps,
 	                      std::vector<AllocatedBlock>* blocks, bool allow_pooled = false);
@@ -1763,6 +1760,76 @@ void Shutdown() {
 	g_guest_address_space.reset();
 }
 
+void ConfigurePs4DirectMemory(uint64_t proc_param) {
+	// A base PS4 has 5248 MiB for the game. The flexible area comes off it: the size the title's
+	// SceKernelMemParam asks for plus 64 MiB of system flexible memory, 512 MiB in all when it
+	// names none. Titles built with SDKs before 5.00 lose 128 MiB more unless they ask for extended
+	// memory 2. This is the layout shadPS4 sets up in SetupMemoryRegions.
+	constexpr uint64_t MiB                  = 1024ull * 1024ull;
+	constexpr uint64_t TotalMemory          = 5248 * MiB;
+	constexpr uint64_t SystemFlexibleMemory = 64 * MiB;
+	constexpr uint64_t DefaultFlexibleArea  = 512 * MiB;
+	constexpr uint64_t ExtendedMemory2      = 128 * MiB;
+	constexpr uint32_t Sdk500               = 0x05000000;
+
+	auto read_u64 = [](uint64_t vaddr, uint64_t* value) {
+		return vaddr != 0 && ReadGuestMemory(vaddr, value, sizeof(*value));
+	};
+	uint64_t param_size     = 0;
+	uint32_t sdk_version    = 0;
+	uint64_t mem_param      = 0;
+	uint64_t flexible_size  = UINT64_MAX;
+	bool     extended_mem_2 = true;
+	// SceProcParam: u64 size, u32 magic, u32 entry count, u64 SDK version, then pointers; the
+	// SceKernelMemParam pointer is at 0x40.
+	if (read_u64(proc_param, &param_size) && param_size >= 0x18) {
+		(void)ReadGuestMemory(proc_param + 0x10, &sdk_version, sizeof(sdk_version));
+	}
+	if (param_size >= 0x48) {
+		(void)read_u64(proc_param + 0x40, &mem_param);
+	}
+	// SceKernelMemParam: u64 size, then pointers: extended page table, flexible memory size,
+	// extended memory 1, extended GPU page table, extended memory 2.
+	uint64_t mem_param_size = 0;
+	if (read_u64(mem_param, &mem_param_size)) {
+		uint64_t pointer = 0;
+		if (mem_param_size >= 0x18 && read_u64(mem_param + 0x10, &pointer) && pointer != 0) {
+			uint64_t value = 0;
+			if (read_u64(pointer, &value)) {
+				flexible_size = value;
+			}
+		}
+		pointer = 0;
+		if (sdk_version < Sdk500 && mem_param_size >= 0x30 && read_u64(mem_param + 0x28, &pointer)) {
+			uint8_t value = 0;
+			extended_mem_2 = pointer != 0 && ReadGuestMemory(pointer, &value, sizeof(value)) &&
+			                 value != 0;
+		}
+	} else if (sdk_version < Sdk500) {
+		extended_mem_2 = false;
+	}
+
+	const uint64_t flexible_area =
+	    flexible_size != UINT64_MAX ? flexible_size + SystemFlexibleMemory : DefaultFlexibleArea;
+	uint64_t direct_size = flexible_area < TotalMemory ? TotalMemory - flexible_area : 0;
+	if (!extended_mem_2) {
+		direct_size = direct_size > ExtendedMemory2 ? direct_size - ExtendedMemory2 : 0;
+	}
+	direct_size &= ~(0x4000ull - 1u);
+	const bool applied = direct_size != 0 && g_physical_memory->Shrink(direct_size);
+	LOGF("\t PS4 direct memory = 0x%016" PRIx64 " (flexible param 0x%016" PRIx64
+	     ", sdk 0x%08" PRIx32 ", extended memory 2 %d)%s\n",
+	     direct_size, flexible_size, sdk_version, extended_mem_2 ? 1 : 0,
+	     applied ? "" : " not applied");
+#if defined(__ANDROID__)
+	__android_log_print(applied ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "CapyPS5-Mem",
+	                    "PS4 direct memory 0x%llx%s (flexible param 0x%llx, sdk 0x%x, extended memory 2 %d)",
+	                    static_cast<unsigned long long>(direct_size), applied ? "" : " not applied",
+	                    static_cast<unsigned long long>(flexible_size), sdk_version,
+	                    extended_mem_2 ? 1 : 0);
+#endif
+}
+
 struct AlignedPos {
 	uint64_t value = 0;
 	bool     valid = false;
@@ -2152,6 +2219,26 @@ bool PhysicalMemory::CanMapDirect(uint64_t phys_addr, size_t len) {
 	// sceKernelMapDirectMemory / sceKernelBatchMap. Committed pool pages are still
 	// refused by the caller through PooledMemory::CanConsumeDirect.
 	return GetAllocatedSpan(phys_addr, len, false, &blocks, true);
+}
+
+bool PhysicalMemory::Shrink(uint64_t size) {
+	Common::LockGuard lock(m_mutex);
+	const auto current = Size();
+	if (size == 0 || size > current) {
+		return false;
+	}
+	if (size == current) {
+		return true;
+	}
+	if (!m_physical.empty()) {
+		const auto& last = std::prev(m_physical.end())->second;
+		if (last.start_addr + last.size > size) {
+			return false;
+		}
+	}
+	RemoveFreeRange(m_free, size, current - size);
+	g_direct_memory_limit = size;
+	return true;
 }
 
 bool PhysicalMemory::ReleasePoolExpansion(uint64_t phys_addr, size_t len) {
