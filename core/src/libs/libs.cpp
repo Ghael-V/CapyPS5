@@ -288,10 +288,25 @@ static int KYTY_SYSV_ABI DiscMapGetRangeFlags(const char* /*path*/, int64_t /*of
 	return 0;
 }
 
+// Without bitmap info no block range is known for the request, so the caller falls back to plain
+// file reads. Out-params stay untouched, as on the console.
+static int KYTY_SYSV_ABI DiscMapRequestToBlockRange(const char* /*path*/, int64_t /*offset*/, int64_t /*size*/,
+                                                    int* /*flags*/, int* /*a*/, int* /*b*/) {
+	PRINT_NAME();
+	return DISC_MAP_ERROR_NO_BITMAP_INFO;
+}
+
+static int KYTY_SYSV_ABI DiscMapCountBlocksOnHDD() {
+	PRINT_NAME();
+	return DISC_MAP_ERROR_NO_BITMAP_INFO;
+}
+
 LIB_DEFINE(InitDiscMap_1) {
 	LIB_FUNC("fl1eoDnwQ4s", DiscMapGetPackageSize);
 	LIB_FUNC("lbQKqsERhtE", DiscMapIsRequestOnHDD);
 	LIB_FUNC("fJgP+wqifno", DiscMapGetRangeFlags);
+	LIB_FUNC("ioKMruft1ek", DiscMapRequestToBlockRange);
+	LIB_FUNC("5+vOlukvkfg", DiscMapCountBlocksOnHDD);
 }
 
 } // namespace LibDiscMap
