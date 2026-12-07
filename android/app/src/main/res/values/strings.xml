@@ -340,13 +340,13 @@
     <string name="trophies_open">See trophies</string>
     <string name="whats_new_title">What\'s new in v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Recommended settings (Ⓨ in a game\'s options): settings suggested for that game on this device, each with its reason. Undo at any time, and they are undone on their own if the game fails to start.</item>
-        <item>Image quality in Graphics: FSR 1, Snapdragon GSR and bicubic upscaling, RCAS sharpening and SMAA anti-aliasing.</item>
-        <item>Post-processing: 19 effects you can chain and tune (bloom, CRT, scanlines, film grain, color grade, cel shading…) and six presets, globally or per game.</item>
-        <item>Works with Bramble: play time, trophies, game settings and save backups that you approve. A new tab gathers every game\'s trophies.</item>
-        <item>Unreal Engine games that crashed about a minute into play no longer do: x86 memory ordering is now emulated.</item>
-        <item>Adreno 6xx and 7xx phones on older system drivers are no longer refused at start.</item>
-        <item>A large NGS2 and AudioOut2 audio update, a big shader recompiler update and about 200 fixes from KytyPS5.</item>
+        <item>Faster and steadier GPU: commands keep running while a frame waits for the screen, memory releases are batched, and large uploads stream through a shared buffer.</item>
+        <item>Fewer stale or missing textures: images are refreshed when a game rewrites their edges, pending depth clears are applied before reads, and 1D textures no longer crash.</item>
+        <item>Compute shaders that call helper functions no longer close the emulator; linking them is an experimental switch.</item>
+        <item>Games that closed at start on two AMD-only CPU wait instructions no longer do, and memory alignment fixes now only apply to emulated code.</item>
+        <item>MP3 audio in movies and voices, more NGS2 audio fixes, and new system functions several games needed.</item>
+        <item>PS4 games: normal-map textures in the UBNORM format are read correctly.</item>
+        <item>Recommended settings know the new expert switches. About 60 fixes from KytyPS5, shadPS4 and FEX.</item>
     </string-array>
     <string name="option_language">Console language</string>
     <string name="option_language_desc">The language games are told the console uses. Games without it fall back to their own default.</string>

@@ -335,13 +335,13 @@
     <string name="trophies_open">Ver trofeos</string>
     <string name="whats_new_title">Lo nuevo en la v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Configuración recomendada (Ⓨ en las opciones de un juego): ajustes sugeridos para ese juego en este dispositivo, cada uno con su motivo. Se deshace cuando quieras, y sola si el juego no llega a arrancar.</item>
-        <item>Calidad de imagen en Gráficos: escalado FSR 1, Snapdragon GSR y bicúbico, nitidez RCAS y antialiasing SMAA.</item>
-        <item>Posprocesado: 19 efectos que puedes encadenar y ajustar (bloom, CRT, scanlines, grano, color, cel shading…) y seis presets, para todos los juegos o para uno.</item>
-        <item>Funciona con Bramble: tiempo jugado, trofeos, ajustes del juego y copias de las partidas que tú apruebas. Una pestaña nueva reúne los trofeos de todos los juegos.</item>
-        <item>Los juegos de Unreal Engine que se cerraban al minuto de jugar ya no lo hacen: ahora se emula el orden de memoria de x86.</item>
-        <item>Los móviles con Adreno 6xx y 7xx y drivers de sistema antiguos ya no se rechazan al arrancar.</item>
-        <item>Una gran actualización del audio NGS2 y AudioOut2, del recompilador de shaders y unas 200 correcciones de KytyPS5.</item>
+        <item>GPU más rápida y estable: los comandos siguen ejecutándose mientras un fotograma espera a la pantalla, las liberaciones de memoria se agrupan y las subidas grandes pasan por un búfer compartido.</item>
+        <item>Menos texturas viejas o ausentes: se refrescan cuando el juego reescribe sus bordes, los borrados de profundidad pendientes se aplican antes de leerlas y las texturas 1D ya no cierran el juego.</item>
+        <item>Los compute shaders que llaman a funciones auxiliares ya no cierran el emulador; enlazarlas es un interruptor experimental.</item>
+        <item>Los juegos que se cerraban al arrancar por dos instrucciones de espera exclusivas de CPU AMD ya no lo hacen, y los arreglos de alineación de memoria solo se aplican al código emulado.</item>
+        <item>Audio MP3 en vídeos y voces, más arreglos del audio NGS2 y nuevas funciones del sistema que necesitaban varios juegos.</item>
+        <item>Juegos de PS4: las texturas de mapas de normales en formato UBNORM se leen bien.</item>
+        <item>La configuración recomendada conoce los nuevos interruptores expertos. Unas 60 correcciones de KytyPS5, shadPS4 y FEX.</item>
     </string-array>
     <string name="option_language">Idioma de la consola</string>
     <string name="option_language_desc">El idioma que el juego cree que usa la consola. Si el juego no lo incluye, usará el suyo por defecto.</string>
