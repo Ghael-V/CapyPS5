@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/sync.h"
 #include "kernel/eventQueue.h"
+#include "kernel/memory.h"
 #if defined(__ANDROID__)
 #include "android/capyps5_jni.h"
 #endif
@@ -677,6 +678,137 @@ int KYTY_SYSV_ABI GnmSetPsShader350(uint32_t* cmd, uint32_t size, const uint32_t
 	return OK;
 }
 
+// ---- Embedded shaders: the driver's own fullscreen VS and trivial PSs (code from shadPS4). ----
+
+namespace {
+
+// Each is the code, then the "OrbShdr" footer that ends a PS4 shader, then the registers the
+// console's copy was built with.
+// clang-format off
+constexpr std::array<uint32_t, 32> EmbeddedVsFullscreen {
+    0xbeeb03ffu, 0x00000007u, // s_mov_b32     vcc_hi, 7
+    0x36020081u,              // v_and_b32     v1, 1, v0
+    0x34020281u,              // v_lshlrev_b32 v1, 1, v1
+    0x360000c2u,              // v_and_b32     v0, -2, v0
+    0x4a0202c1u,              // v_add_i32     v1, vcc, -1, v1
+    0x4a0000c1u,              // v_add_i32     v0, vcc, -1, v0
+    0x7e020b01u,              // v_cvt_f32_i32 v1, v1
+    0x7e000b00u,              // v_cvt_f32_i32 v0, v0
+    0x7e040280u,              // v_mov_b32     v2, 0
+    0x7e0602f2u,              // v_mov_b32     v3, 1.0
+    0xf80008cfu, 0x03020001u, // exp           pos0, v1, v0, v2, v3 done
+    0xf800020fu, 0x03030303u, // exp           param0, v3, v3, v3, v3
+    0xbf810000u,              // s_endpgm
+    0x5362724fu, 0x07726468u, 0x00004047u, 0u, 0x47f8c29fu, 0x9b2da5cfu, 0xff7c5b7du, 0x00000017u,
+    0x0fe000f1u, 0u, 0x000c0000u, 4u, 0u, 4u, 0u, 7u,
+};
+constexpr std::array<uint32_t, 32> EmbeddedPsZero {
+    0xbeeb03ffu, 0x00000003u, // s_mov_b32     vcc_hi, 3
+    0x7e000280u,              // v_mov_b32     v0, 0
+    0x5e000100u,              // v_cvt_pkrtz_f16_f32 v0, v0, v0
+    0xbf800000u,              // s_nop
+    0xf8001c0fu, 0x00000000u, // exp           mrt0, v0, v0 compr vm done
+    0xbf810000u,              // s_endpgm
+    0x5362724fu, 0x07726468u, 0x00002043u, 0u, 0xb0a45b2bu, 0x1d39766du, 0x72044b7bu, 0x0000000fu,
+    0x0fe000f0u, 0u, 0xc0000u, 4u, 0u, 4u, 2u, 2u, 0u, 0u, 0x10u, 0xfu, 0xcu, 0u, 0u, 0u,
+};
+constexpr std::array<uint32_t, 27> EmbeddedPsZeroR {
+    0xbeeb03ffu, 0x00000003u, // s_mov_b32     vcc_hi, 3
+    0x7e040280u,              // v_mov_b32     v2, 0
+    0xf8001803u, 0x02020202u, // exp           mrt0, v2, v2, off, off vm done
+    0xbf810000u,              // s_endpgm
+    0x5362724fu, 0x07726468u, 0x00001841u, 0x04080002u, 0x98b9cb94u, 0u, 0x6f130734u, 0x0000000fu,
+    0x0fe000f2u, 0u, 0x2000u, 0u, 0u, 2u, 2u, 2u, 0u, 0u, 0x10u, 3u, 0xcu,
+};
+// clang-format on
+
+constexpr uint64_t EmbeddedVsOffset   = 0x000;
+constexpr uint64_t EmbeddedPs0Offset  = 0x100;
+constexpr uint64_t EmbeddedPs1Offset  = 0x200;
+constexpr size_t   EmbeddedRegionSize = 0x4000;
+
+// The console keeps these shaders in system memory; here they go to one page of guest memory the
+// GPU can read, mapped and filled on first use. 0 if that fails.
+uint64_t EmbeddedShaderBase() {
+	static const uint64_t base = [] {
+		namespace Memory = LibKernel::Memory;
+		constexpr int ProtCpuRw  = 0x03;
+		constexpr int ProtGpuRead = 0x10;
+		void*     addr   = nullptr;
+		const int result = Memory::KernelMapNamedFlexibleMemory(&addr, EmbeddedRegionSize,
+		                                                         ProtCpuRw | ProtGpuRead, 0,
+		                                                         "GnmEmbeddedShaders");
+		const auto address = reinterpret_cast<uint64_t>(addr);
+		// SPI_SHADER_PGM_HI must stay zero: the setters below reject code above 2^40.
+		if (result != OK || address == 0 || (address >> 40u) != 0 ||
+		    !Memory::TryWriteBacking(address + EmbeddedVsOffset, EmbeddedVsFullscreen.data(),
+		                             sizeof(EmbeddedVsFullscreen)) ||
+		    !Memory::TryWriteBacking(address + EmbeddedPs0Offset, EmbeddedPsZero.data(),
+		                             sizeof(EmbeddedPsZero)) ||
+		    !Memory::TryWriteBacking(address + EmbeddedPs1Offset, EmbeddedPsZeroR.data(),
+		                             sizeof(EmbeddedPsZeroR))) {
+			LOGF("GnmDriver: embedded shaders unavailable (map result %d, addr 0x%016" PRIx64 ")\n",
+			     result, address);
+			return uint64_t {0};
+		}
+		return address;
+	}();
+	return base;
+}
+
+// The caller resumes after the `size` dwords it reserved whatever the result: without the shader,
+// leave them as one NOP so the command processor does not run into what was there before.
+void FillUnavailable(uint32_t* cmd, uint32_t size) {
+	if (cmd != nullptr && size <= 0x40u) {
+		WriteNop(cmd, size);
+	}
+}
+
+} // namespace
+
+// The fullscreen VS (id 0): one triangle covering the screen from the vertex index, with one
+// constant parameter. Written as sceGnmSetVsShader writes the shader, as the console's does.
+int KYTY_SYSV_ABI GnmSetEmbeddedVsShader(uint32_t* cmd, uint32_t size, uint32_t shader_id,
+                                         uint32_t modifier) {
+	PRINT_NAME();
+	const uint64_t base = EmbeddedShaderBase();
+	if (shader_id != 0 || base == 0) {
+		LOGF("GnmSetEmbeddedVsShader: shader id %u unavailable\n", shader_id);
+		FillUnavailable(cmd, size);
+		return -1;
+	}
+	const uint64_t addr = base + EmbeddedVsOffset;
+	const std::array<uint32_t, 8> regs {static_cast<uint32_t>(addr >> 8u),
+	                                    static_cast<uint32_t>(addr >> 40u), 0xc0000u, 4u, 0u, 4u, 0u, 7u};
+	const int result = GnmSetVsShader(cmd, size, regs.data(), modifier);
+	if (result != OK) {
+		FillUnavailable(cmd, size);
+	}
+	return result;
+}
+
+// Pixel shaders writing zero to MRT0: id 0 as a 4 x FP16 export, id 1 as two 32-bit channels.
+int KYTY_SYSV_ABI GnmSetEmbeddedPsShader(uint32_t* cmd, uint32_t size, uint32_t shader_id,
+                                         uint32_t /*modifier*/) {
+	PRINT_NAME();
+	const uint64_t base = EmbeddedShaderBase();
+	if (shader_id > 1 || base == 0) {
+		LOGF("GnmSetEmbeddedPsShader: shader id %u unavailable\n", shader_id);
+		FillUnavailable(cmd, size);
+		return -1;
+	}
+	const uint64_t addr = base + (shader_id == 0 ? EmbeddedPs0Offset : EmbeddedPs1Offset);
+	const auto     lo   = static_cast<uint32_t>(addr >> 8u);
+	const auto     hi   = static_cast<uint32_t>(addr >> 40u);
+	const std::array<uint32_t, 13> ps0 {lo, hi, 0xc0000u, 4u, 0u, 4u, 2u, 2u, 0u, 0u, 0x10u, 0xfu, 0xcu};
+	const std::array<uint32_t, 13> ps1 {lo, hi, 0x2000u, 0u, 0u, 2u, 2u, 2u, 0u, 0u, 0x10u, 3u, 0xcu};
+	const int result = GnmSetPsShader(cmd, size, shader_id == 0 ? ps0.data() : ps1.data());
+	if (result != OK) {
+		FillUnavailable(cmd, size);
+	}
+	return result;
+}
+
 // IA_MULTI_VGT_PARAM only tunes how the PS4 hardware splits primitive groups: nothing to do on a
 // host GPU, so the region is filler.
 int KYTY_SYSV_ABI GnmSetVgtControl(uint32_t* cmd, uint32_t size, uint32_t prim_group_minus_one,
@@ -1023,6 +1155,8 @@ LIB_DEFINE(InitGnmDriver_1) {
 	LIB_FUNC("HlTPoZ-oY7Y", Gnm::GnmDrawIndex);
 	LIB_FUNC("GGsn7jMTxw4", Gnm::GnmDrawIndexAuto);
 	LIB_FUNC("5uFKckiJYRM", Gnm::GnmSetPsShader350);
+	LIB_FUNC("+AFvOEXrKJk", Gnm::GnmSetEmbeddedVsShader);
+	LIB_FUNC("X9Omw9dwv5M", Gnm::GnmSetEmbeddedPsShader);
 	// The Update setters rewrite a region reserved by the matching setter, with the same layout.
 	LIB_FUNC("V31V01UiScY", Gnm::GnmSetVsShader);     // UpdateVsShader
 	LIB_FUNC("4MgRw-bVNQU", Gnm::GnmSetPsShader);     // UpdatePsShader
