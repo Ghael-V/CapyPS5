@@ -923,6 +923,8 @@ public:
 	bool CanMapDirect(uint64_t phys_addr, size_t len);
 	// Lowers Size() to `size`; fails if anything is allocated above it.
 	bool Shrink(uint64_t size);
+	// The allocations around [phys_addr, phys_addr + len), for failure reports.
+	std::string DescribeSpan(uint64_t phys_addr, uint64_t len);
 	bool ReleasePoolExpansion(uint64_t phys_addr, size_t len);
 	bool GetAllocatedSpan(uint64_t phys_addr, size_t len, bool skip_gaps,
 	                      std::vector<AllocatedBlock>* blocks, bool allow_pooled = false);
@@ -2426,6 +2428,36 @@ bool PhysicalMemory::Find(uint64_t phys_addr, bool next, AllocatedBlock* out) {
 	return false;
 }
 
+std::string PhysicalMemory::DescribeSpan(uint64_t phys_addr, uint64_t len) {
+	Common::LockGuard lock(m_mutex);
+
+	const auto  end   = phys_addr + len;
+	std::string text;
+	auto        block = m_physical.upper_bound(phys_addr);
+	if (block != m_physical.begin()) {
+		--block; // the block containing phys_addr, or the last one before it
+	}
+	for (int count = 0; block != m_physical.end() && count < 6; ++block, ++count) {
+		const auto& b = block->second;
+		if (count > 0 && b.start_addr >= end) {
+			// The first block after the span shows where allocated memory resumes.
+			char part[96];
+			std::snprintf(part, sizeof(part), " next 0x%llx+0x%llx kind %d",
+			              static_cast<unsigned long long>(b.start_addr),
+			              static_cast<unsigned long long>(b.size), static_cast<int>(b.kind));
+			text += part;
+			break;
+		}
+		char part[96];
+		std::snprintf(part, sizeof(part), " 0x%llx+0x%llx kind %d type %d",
+		              static_cast<unsigned long long>(b.start_addr),
+		              static_cast<unsigned long long>(b.size), static_cast<int>(b.kind),
+		              b.memory_type);
+		text += part;
+	}
+	return text.empty() ? std::string(" nothing allocated") : text;
+}
+
 std::vector<PhysicalMemory::AllocatedBlock> PhysicalMemory::FindMappings(uint64_t phys_addr,
                                                                          size_t   len) {
 	Common::LockGuard lock(m_mutex);
@@ -3917,8 +3949,54 @@ int KYTY_SYSV_ABI KernelAllocateMainDirectMemory(size_t len, size_t alignment, i
 	                                  alignment, memory_type, phys_addr_out);
 }
 
+// The last direct-memory releases, named when a mapping finds its memory unallocated (a BatchMap
+// that failed with ENOMEM could not tell a released range from one never allocated).
+// Guarded by g_memory_operation_mutex.
+struct DirectRelease {
+	uint64_t start  = 0;
+	uint64_t len    = 0;
+	uint64_t serial = 0;
+};
+static std::array<DirectRelease, 32> g_recent_releases {};
+static uint64_t                      g_release_serial = 0;
+
+static void NoteDirectRelease(uint64_t start, uint64_t len) {
+	auto& slot = g_recent_releases[g_release_serial % g_recent_releases.size()];
+	slot       = {start, len, ++g_release_serial};
+}
+
+static void NoteUnallocatedDirectMap(uint64_t offset, uint64_t len) {
+	static std::atomic<uint32_t> logged {0};
+	if (logged.fetch_add(1) >= 16) {
+		return;
+	}
+	std::string released;
+	for (const auto& release: g_recent_releases) {
+		if (release.serial != 0 && VirtualRangesOverlap(offset, len, release.start, release.len)) {
+			char part[96];
+			std::snprintf(part, sizeof(part), " 0x%llx+0x%llx (release #%llu of %llu)",
+			              static_cast<unsigned long long>(release.start),
+			              static_cast<unsigned long long>(release.len),
+			              static_cast<unsigned long long>(release.serial),
+			              static_cast<unsigned long long>(g_release_serial));
+			released += part;
+		}
+	}
+	const auto blocks = g_physical_memory->DescribeSpan(offset, len);
+	LOGF("\t direct memory 0x%016" PRIx64 "+0x%016" PRIx64 " is not fully allocated: blocks%s; released%s\n",
+	     offset, len, blocks.c_str(), released.empty() ? " (none recently)" : released.c_str());
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Mem",
+	                    "direct memory 0x%llx+0x%llx is not fully allocated (pool 0x%llx): blocks%s; released%s",
+	                    static_cast<unsigned long long>(offset), static_cast<unsigned long long>(len),
+	                    static_cast<unsigned long long>(PhysicalMemory::Size()), blocks.c_str(),
+	                    released.empty() ? " (none recently)" : released.c_str());
+#endif
+}
+
 static int ReleaseDirectMemoryInternal(int64_t start, size_t len, bool skip_gaps) {
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
+	NoteDirectRelease(static_cast<uint64_t>(start), len);
 
 	if (g_pooled_memory->ReleaseExpansion(static_cast<uint64_t>(start), len)) {
 		if (!g_physical_memory->ReleasePoolExpansion(static_cast<uint64_t>(start), len)) {
@@ -4118,6 +4196,7 @@ static int MapDirectMemoryUnfolded(void** addr, size_t len, int prot, int flags,
 		return KERNEL_ERROR_EINVAL;
 	}
 	if (!g_physical_memory->CanMapDirect(static_cast<uint64_t>(direct_memory_start), len)) {
+		NoteUnallocatedDirectMap(static_cast<uint64_t>(direct_memory_start), len);
 		return MapDirectNoMemory(__LINE__);
 	}
 	if (!g_pooled_memory->CanConsumeDirect(static_cast<uint64_t>(direct_memory_start), len)) {
