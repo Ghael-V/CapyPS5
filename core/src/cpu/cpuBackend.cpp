@@ -481,6 +481,11 @@ namespace {
 #if defined(__aarch64__)
 thread_local FEXCore::Core::InternalThreadState* s_current_fex_thread = nullptr;
 
+// How HandleFexUnalignedAccess backpatches unaligned TSO accesses. Picked in Initialize the way FEX's
+// Linux frontend does (SignalDelegator): HalfBarrier when HalfBarrierTSOEnabled is set, else NonAtomic.
+std::atomic<FEXCore::ArchHelpers::Arm64::UnalignedHandlerType> s_unaligned_handler_type {
+    FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier};
+
 // Guest address folding (kernel/memory.cpp): start masking guest addresses in translated code.
 FEXCore::Context::Context* s_fold_context = nullptr;
 
@@ -924,6 +929,14 @@ public:
 		static Common::DebugFlags::CachedValue tso("debug.capy.tso", 1);
 		FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, tso.Get() != 0 ? "1" : "0");
 		ALOGI("Arm64CpuBackend: TSO emulation %s", tso.Get() != 0 ? "on" : "off");
+		// Unaligned TSO accesses are backpatched to plain loads/stores plus a half barrier (FEX default).
+		// `setprop debug.capy.tso_half_barrier 0` drops the barrier (FEX's NonAtomic handler).
+		static Common::DebugFlags::CachedValue tso_half_barrier("debug.capy.tso_half_barrier", 1);
+		FEXCore::Config::Set(FEXCore::Config::CONFIG_HALFBARRIERTSOENABLED, tso_half_barrier.Get() != 0 ? "1" : "0");
+		s_unaligned_handler_type.store(FEXCore::Config::Get_HALFBARRIERTSOENABLED()()
+		                                   ? FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier
+		                                   : FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::NonAtomic,
+		                               std::memory_order_relaxed);
 		FEXCore::Config::Set(FEXCore::Config::CONFIG_SILENTLOG, "1");
 		FEXCore::Config::Set(FEXCore::Config::CONFIG_SMCCHECKS, "0");
 		// `setprop debug.capy.dump_ir 1`: dump every block's final IR to <files>/ir (debugging only).
@@ -1343,10 +1356,15 @@ bool HandleFexUnalignedAccess(void* native_context) {
 		return false;
 	}
 	uintptr_t pc = static_cast<uintptr_t>(context->uc_mcontext.pc);
+	// Only faults in this thread's translated code are FEX's to fix (as in FEX's SIGBUS handler). A fault
+	// in host or HLE code on a FEX thread must not be decoded as JIT code: leave it to the crash path.
+	if (thread->CTX == nullptr || !thread->CTX->IsAddressInCodeBuffer(thread, pc)) {
+		return false;
+	}
 	uint64_t* gprs = reinterpret_cast<uint64_t*>(context->uc_mcontext.regs);
 	const auto result = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(
 		thread,
-		FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::NonAtomic,
+		s_unaligned_handler_type.load(std::memory_order_relaxed),
 		pc,
 		gprs,
 		true
