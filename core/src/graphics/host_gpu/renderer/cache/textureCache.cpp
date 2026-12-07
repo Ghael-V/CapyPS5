@@ -573,9 +573,29 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	UnregisterImage(id);
 	if (m_scheduler.Active()) {
-		m_scheduler.DeferRelease([this, id] { m_slot_images.erase(id); });
+		// Counted until released: a game that replaces many images between waits can otherwise
+		// fill the GPU memory with images recorded work no longer reads (ReleaseRetiredImages).
+		const auto size = image->AccountedSize();
+		m_retired_memory.fetch_add(size, std::memory_order_relaxed);
+		m_scheduler.DeferRelease([this, id, size] {
+			m_retired_memory.fetch_sub(size, std::memory_order_relaxed);
+			m_slot_images.erase(id);
+		});
 	} else {
 		m_slot_images.erase(id);
+	}
+}
+
+void TextureCache::ReleaseRetiredImages() {
+	// `setprop debug.capy.replaced_image_budget 0`: never wait for the GPU to release them.
+	static Common::DebugFlags::CachedValue budget("debug.capy.replaced_image_budget", 1);
+	if (budget.Get() != 0 && m_scheduler.Active() &&
+	    m_retired_memory.load(std::memory_order_relaxed) > m_pressure_gc_memory / 4u) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Gc", 0x7265746972656400ull,
+		                             "replaced images awaiting release hold %llu MiB: waiting for the GPU",
+		                             static_cast<unsigned long long>(
+		                                 m_retired_memory.load(std::memory_order_relaxed) >> 20u));
+		m_scheduler.Finish();
 	}
 }
 
