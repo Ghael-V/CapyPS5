@@ -139,12 +139,44 @@
    "description": "Decode MP3 audio requested through the game audio decoder (movies, voice). On by default. Off gives silence instead, for a game where MP3 decoding misbehaves."
   },
   {
+   "key": "batch_gpu_unmap",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Send a batch of memory unmaps to the GPU in one round trip. On by default: less waiting when games stream data. Off only if a game shows missing or corrupt data after loads."
+  },
+  {
    "key": "batch_submits",
    "tier": "allow",
    "type": "bool",
    "default": "true",
    "source": "hidden",
    "description": "Keep recording queued graphics batches into one command buffer. Off flushes after every batch (Unity games then reload render targets often)."
+  },
+  {
+   "key": "buffer_dst_sel",
+   "tier": "allow",
+   "type": "int",
+   "default": "1",
+   "min": "0",
+   "max": "2",
+   "enum": [
+    {
+     "name": "Old handling",
+     "value": 0
+    },
+    {
+     "name": "Loads, PS4 stores",
+     "value": 1
+    },
+    {
+     "name": "Loads and all stores",
+     "value": 2
+    }
+   ],
+   "source": "hidden",
+   "description": "Buffer component selectors as measured on hardware. 1 (default): loads everywhere, stores on PS4 games; 2: stores on PS5 games too; 0: the old handling."
   },
   {
    "key": "clip_reserve",
@@ -293,6 +325,22 @@
    "default": "true",
    "source": "hidden",
    "description": "Declare signed zero, infinity and NaN preservation in shaders. Off lets the driver use fast math."
+  },
+  {
+   "key": "function_table_calls",
+   "tier": "risky",
+   "type": "bool",
+   "default": "false",
+   "source": "hidden",
+   "description": "Link compute shaders that call helper functions or function tables instead of skipping them. Off by default; on can fix missing effects but may hang the GPU in some games."
+  },
+  {
+   "key": "gfx7_ubnorm",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "PS4 games: read UBNORM textures (often normal maps) mapped to [-1, 1]. On by default: fixes missing textures and flat lighting. Off restores the old handling."
   },
   {
    "key": "gpu_fast_cores",
@@ -461,6 +509,14 @@
    "description": "Loop iterations per shader invocation of small dispatches and graphics stages before the loop is cut."
   },
   {
+   "key": "material_waterfalls",
+   "tier": "allow",
+   "type": "bool",
+   "default": "false",
+   "source": "hidden",
+   "description": "Resolve material-key texture waterfalls in graphics shaders (needed by a few games that fail with \"not a valid runtime value\"). Off by default; on only for a game that fails that way."
+  },
+  {
    "key": "merge_access",
    "tier": "allow",
    "type": "bool",
@@ -547,6 +603,16 @@
    "default": "false",
    "source": "hidden",
    "description": "Do not use the driver's fragment barycentrics; use the fallback. For Turnip builds on Adreno 8xx whose compiler fails on them."
+  },
+  {
+   "key": "ordered_count",
+   "tier": "risky",
+   "type": "int",
+   "default": "0",
+   "min": "0",
+   "max": "4096",
+   "source": "hidden",
+   "description": "Real wave ordering for DS_ORDERED_COUNT in compute shaders. 0 (default) keeps the approximation; 1 orders every compute dispatch; N > 1 only dispatches of at most N waves. Can cause brief stalls."
   },
   {
    "key": "output_4k",
@@ -693,6 +759,14 @@
    "default": "false",
    "source": "hidden",
    "description": "Wait for the whole GPU before memory the GPU used is unmapped. Off (default) waits only for GPU-written data; on is the older, slow behaviour (Monster Boy at 14 FPS)."
+  },
+  {
+   "key": "unmap_scoped_wait",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "An unmap waits only for pending GPU work that touches its own memory. On by default. Off waits for all pending work, as before, if a game stutters or corrupts after unmaps."
   },
   {
    "key": "view_usage_mask",

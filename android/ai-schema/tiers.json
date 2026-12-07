@@ -2,6 +2,7 @@
  "_doc": "Tiers for the AI per-game config. allow = the AI may change it; risky = only with a curated precedent, shown as experimental; preference = the player's taste, the AI never changes it; never = the AI never changes it. Keys missing here are never. See README.md.",
  "schema_version": 1,
  "allow": [
+  "batch_gpu_unmap", "unmap_scoped_wait", "gfx7_ubnorm", "material_waterfalls", "buffer_dst_sel",
   "tso_half_barrier", "htile_clear_strict", "edge_hash", "htile_alias_clear", "view_usage_mask", "ib_loop_guard", "audiodec_mp3", "host_1d_as_2d", "subgroup_clock",
   "res_scale", "async_pipelines", "shadow_scale", "no_early_z",
   "suspend_early", "draw_window_reuse", "resolve_cache", "image_readback", "htile_clear_exact",
@@ -15,6 +16,7 @@
   "tso"
  ],
  "risky": [
+  "function_table_calls", "ordered_count",
   "direct_mem_mb", "clip_reserve", "address_fold", "guest_native", "fex_host_features", "guest_read_cache",
   "stream_mb", "read_ahead_kb", "write_fault_kb", "event_barriers", "defer_write_barrier", "rp_mode",
   "pix_center", "kill_mode", "fp_preserve", "exact_denorm", "exact_minmax", "loop_budget", "loop_cap",
@@ -22,6 +24,8 @@
  ],
  "preference": ["fps_limit", "frame_gen", "language", "audio_3d"],
  "never_reasons": {
+  "flip_drain_commands": "debug kill-switch for the flip-wait command drain; no per-game reason to change it",
+  "rdrand": "exposes RDRAND/RDSEED to the guest; CPUID visibility change, not a per-game fix",
   "bc_decode": "chosen from the GPU's BCn support; forcing it only tests the Mali path",
   "output_res": "experiment to find a resolution value; wrong values break the game's output",
   "gfx7_mimg_dim": "bisection aid; on is the PS4 fix", "gfx7_htile": "bisection aid; on is the PS4 fix",
@@ -54,6 +58,9 @@
   "verbose": "logging", "frame_trace": "logging"
  },
  "types": {
+  "buffer_dst_sel": {"type": "int", "min": 0, "max": 2, "enum": [
+   {"name": "Old handling", "value": 0}, {"name": "Loads, PS4 stores", "value": 1}, {"name": "Loads and all stores", "value": 2}]},
+  "ordered_count": {"type": "int", "min": 0, "max": 4096},
   "movrel_prune": {"type": "int", "min": 0, "max": 2, "enum": [
    {"name": "Off", "value": 0}, {"name": "Folded in constant propagation", "value": 1}, {"name": "Separate pruning pass", "value": 2}]},
   "image_readback": {"type": "int", "min": 0, "max": 2, "enum": [
@@ -75,6 +82,13 @@
   "wait_us": {"type": "int", "min": 100000, "max": 10000000, "default": 1000000}
  },
  "descriptions": {
+  "batch_gpu_unmap": "Send a batch of memory unmaps to the GPU in one round trip. On by default: less waiting when games stream data. Off only if a game shows missing or corrupt data after loads.",
+  "unmap_scoped_wait": "An unmap waits only for pending GPU work that touches its own memory. On by default. Off waits for all pending work, as before, if a game stutters or corrupts after unmaps.",
+  "gfx7_ubnorm": "PS4 games: read UBNORM textures (often normal maps) mapped to [-1, 1]. On by default: fixes missing textures and flat lighting. Off restores the old handling.",
+  "material_waterfalls": "Resolve material-key texture waterfalls in graphics shaders (needed by a few games that fail with \"not a valid runtime value\"). Off by default; on only for a game that fails that way.",
+  "buffer_dst_sel": "Buffer component selectors as measured on hardware. 1 (default): loads everywhere, stores on PS4 games; 2: stores on PS5 games too; 0: the old handling.",
+  "function_table_calls": "Link compute shaders that call helper functions or function tables instead of skipping them. Off by default; on can fix missing effects but may hang the GPU in some games.",
+  "ordered_count": "Real wave ordering for DS_ORDERED_COUNT in compute shaders. 0 (default) keeps the approximation; 1 orders every compute dispatch; N > 1 only dispatches of at most N waves. Can cause brief stalls.",
   "tso_half_barrier": "With TSO on (default), keep memory ordering when an unaligned guest access is patched (adds a barrier). Off is the old behaviour and may be slightly faster; only for a game that is stable without it.",
   "htile_clear_strict": "Do not treat a compute dispatch that also writes ordinary memory as a depth (HTile) clear. On by default: fixes dropped writes and GPU hangs. Off only if a game loses depth clears.",
   "edge_hash": "Refresh a texture when the game rewrites memory at its first or last page. On by default: fixes stale textures. Off only if a game stutters from refreshes.",

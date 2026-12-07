@@ -426,6 +426,13 @@
     <string name="ai_setting_audiodec_mp3">MP3 audio decoding</string>
     <string name="ai_setting_host_1d_as_2d">1D textures as 2D images</string>
     <string name="ai_setting_subgroup_clock">Shader clock fallback</string>
+    <string name="ai_setting_batch_gpu_unmap">Batched GPU unmaps</string>
+    <string name="ai_setting_unmap_scoped_wait">Scoped waits on unmap</string>
+    <string name="ai_setting_gfx7_ubnorm">PS4 UBNORM textures</string>
+    <string name="ai_setting_material_waterfalls">Material-key waterfalls</string>
+    <string name="ai_setting_buffer_dst_sel">Buffer component selectors</string>
+    <string name="ai_setting_function_table_calls">Shader function calls</string>
+    <string name="ai_setting_ordered_count">Ordered GPU counters</string>
     <string name="ai_setting_async_readback">Asynchronous GPU readback</string>
     <string name="ai_setting_audio2_push_unreserved">AudioOut2 push without reservation</string>
     <string name="ai_setting_batch_submits">Batch GPU submissions</string>

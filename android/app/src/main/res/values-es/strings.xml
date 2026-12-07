@@ -390,6 +390,13 @@
     <string name="ai_setting_audiodec_mp3">Decodificación de audio MP3</string>
     <string name="ai_setting_host_1d_as_2d">Texturas 1D como imágenes 2D</string>
     <string name="ai_setting_subgroup_clock">Reloj de shaders alternativo</string>
+    <string name="ai_setting_batch_gpu_unmap">Desmapeos de GPU por lotes</string>
+    <string name="ai_setting_unmap_scoped_wait">Esperas acotadas al desmapear</string>
+    <string name="ai_setting_gfx7_ubnorm">Texturas UBNORM de PS4</string>
+    <string name="ai_setting_material_waterfalls">Cascadas de claves de material</string>
+    <string name="ai_setting_buffer_dst_sel">Selectores de componentes de buffers</string>
+    <string name="ai_setting_function_table_calls">Llamadas a funciones en shaders</string>
+    <string name="ai_setting_ordered_count">Contadores ordenados de GPU</string>
     <string name="ai_setting_async_readback">Lectura asíncrona de la GPU</string>
     <string name="ai_setting_audio2_push_unreserved">AudioOut2: enviar sin reserva</string>
     <string name="ai_setting_batch_submits">Agrupar envíos a la GPU</string>
