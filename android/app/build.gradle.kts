@@ -100,7 +100,7 @@ dependencies {
 
 // Package reader test inputs: ./gradlew testDebugUnitTest -Pcapy.pkg=<file> -Pcapy.expected=<dir>
 tasks.withType<Test>().configureEach {
-    listOf("capy.pkg", "capy.expected").forEach { key ->
+    listOf("capy.pkg", "capy.expected", "capy.out").forEach { key ->
         project.findProperty(key)?.let { systemProperty(key, it.toString()) }
     }
     testLogging { showStandardStreams = true }

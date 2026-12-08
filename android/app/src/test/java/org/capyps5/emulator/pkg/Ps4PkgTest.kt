@@ -47,3 +47,31 @@ class Ps4PkgTest {
         }
     }
 }
+
+/** Extracts the package given by -Pcapy.pkg into -Pcapy.out (no comparison); skipped otherwise. */
+class Ps4PkgExtractTest {
+    @Test
+    fun extractsToFolder() {
+        val pkgPath = System.getProperty("capy.pkg")
+        val outRoot = System.getProperty("capy.out")
+        assumeTrue(pkgPath != null && outRoot != null)
+        RandomAccessFile(pkgPath, "r").use { raf ->
+            val source = object : PkgSource {
+                override val size = raf.length()
+                override fun readFully(position: Long, buf: ByteArray, offset: Int, length: Int) {
+                    raf.seek(position)
+                    raf.readFully(buf, offset, length)
+                }
+            }
+            val pkg = Ps4Pkg.open(source)
+            val fs = pkg.openFileSystem(pkg.fakeEkpfs()!!)!!
+            val out = File(outRoot, pkg.titleId)
+            val started = System.nanoTime()
+            val files = fs.files()
+            for (file in files) fs.extract(file, File(out, file.path)) {}
+            for ((name, data) in pkg.sceSysFiles()) File(out, "sce_sys/$name").apply { parentFile?.mkdirs() }.writeBytes(data)
+            val ms = (System.nanoTime() - started) / 1_000_000
+            println("OK ${pkg.contentId} patch=${pkg.isPatch}: ${files.size} files, ${files.sumOf { it.size }} bytes in $ms ms")
+        }
+    }
+}
