@@ -130,6 +130,8 @@ public:
 	// Debug aid: copies mip 0 / layer 0 of an image linearly (as the host stores it) to `path`
 	// once the GPU has run it. File: "CAPYIMG1", width, height, vk format, bytes per texel, data.
 	bool DebugSaveImageLinear(ImageId id, const std::string& path);
+	// One line per image overlapping [address, address + size), for diagnostics.
+	std::string DebugDescribeImagesAt(uint64_t address, uint64_t size);
 	// `setprop debug.capy.nan_hunt N` (every new nonzero N arms it): during the next whole game
 	// frame, returns N (1: check what compute shaders write, 2: also every draw's color targets);
 	// 0 otherwise.

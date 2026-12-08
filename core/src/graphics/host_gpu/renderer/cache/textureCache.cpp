@@ -962,6 +962,26 @@ bool TextureCache::FindTargetInfoAt(uint64_t address, uint32_t width, uint32_t h
 	return false;
 }
 
+std::string TextureCache::DebugDescribeImagesAt(uint64_t address, uint64_t size) {
+	std::scoped_lock lock(m_lock);
+	std::string      text;
+	for (const auto id: FindImagesInRegion(address, size, false)) {
+		const auto* image = m_slot_images.try_get(id);
+		if (image == nullptr) {
+			continue;
+		}
+		text += fmt::format("\n    image {}: addr=0x{:x} size={} {}x{} levels={} layers={} tiled={} target={} "
+		                    "gpu_modified={} gfx7 linear={} micro_pitch={} guest_size={} vkfmt={}",
+		                    id.index, image->info.data.address, image->info.data.size, image->info.extent.width,
+		                    image->info.extent.height, image->info.resources.levels, image->info.resources.layers,
+		                    image->info.IsTiled() ? 1 : 0, image->binding.is_target ? 1 : 0,
+		                    image->IsGpuModified() ? 1 : 0, image->info.gfx7_linear ? 1 : 0,
+		                    image->info.gfx7_micro_pitch, image->info.gfx7_guest_size,
+		                    static_cast<int>(image->info.pixel_format));
+	}
+	return text;
+}
+
 TextureCache::ImageIds TextureCache::FindImagesInRegion(uint64_t address, uint64_t size,
                                                         bool page_overlap, bool full_range) const {
 	ImagePageTable::PageRange pages {};

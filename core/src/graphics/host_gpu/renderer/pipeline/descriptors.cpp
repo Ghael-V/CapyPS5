@@ -43,8 +43,10 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstdio>
 #include <fmt/format.h>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -851,22 +853,61 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 	}
 	auto       id                  = texture_cache.FindImage(desc);
 #if defined(__ANDROID__)
-	// Save one selected sampled texture after its upload, before the draw reads it.
+	// Save selected sampled textures after their upload, before the draw reads them
+	// (`debug.capy.dump_tex_addr` = an address, or (width << 16) | height for the first 8
+	// textures of that size, each address and mip count once).
 	static Common::DebugFlags::CachedValue dump_tex_addr("debug.capy.dump_tex_addr", 0);
-	static std::atomic<uint64_t>              dumped_address {0};
+	static std::mutex                         dumped_mutex;
+	static std::vector<uint64_t>              dumped;
 	const auto requested = static_cast<uint64_t>(dump_tex_addr.Get());
-	if (requested == 0) {
-		dumped_address.store(0, std::memory_order_relaxed);
-	} else if (address == requested && dumped_address.exchange(requested) != requested) {
+	const auto dump_key  = address ^ (uint64_t {desc.info.resources.levels} << 48u);
+	const bool selected  = requested != 0 &&
+	                      (address == requested ||
+	                       (requested < (1ull << 32u) && requested == ((uint64_t {width} << 16u) | height)));
+	bool       dump_now  = false;
+	if (selected) {
+		std::scoped_lock lock(dumped_mutex);
+		if (dumped.size() < 8u && std::find(dumped.begin(), dumped.end(), dump_key) == dumped.end()) {
+			dumped.push_back(dump_key);
+			dump_now = true;
+		}
+	}
+	if (dump_now) {
 		const auto dir = AndroidGetFilesDir() + "/watch";
 		Common::File::CreateDirectories(dir);
-		const auto path = fmt::format("{}/tex_{:x}.img", dir, address);
+		const auto path = fmt::format("{}/tex_{:x}_l{}.img", dir, address, desc.info.resources.levels);
 		const bool ok = texture_cache.DebugSaveImageLinear(id, path);
+		// The guest bytes too, as the game laid them out (tile index and pitch logged below).
+		std::vector<uint8_t> raw(desc.info.data.size);
+		bool raw_ok = !raw.empty() && LibKernel::Memory::ReadGuestMemory(address, raw.data(), raw.size());
+		if (raw_ok) {
+			const auto raw_path = fmt::format("{}/tex_{:x}_l{}.raw", dir, address, desc.info.resources.levels);
+			auto*      out      = std::fopen(raw_path.c_str(), "wb");
+			raw_ok              = out != nullptr && std::fwrite(raw.data(), 1, raw.size(), out) == raw.size();
+			if (out != nullptr) {
+				std::fclose(out);
+			}
+		}
 		__android_log_print(ANDROID_LOG_WARN, "CapyPS5-TexDump",
-		                    "addr=0x%llx %ux%u fmt=%u image=%u save=%d path=%s",
+		                    "addr=0x%llx %ux%u fmt=%u image=%u save=%d path=%s raw=%d size=%llu gfx7 tile=%u "
+		                    "pitch=%u levels=%u",
 		                    static_cast<unsigned long long>(address), width, height,
 		                    static_cast<uint32_t>(format), static_cast<uint32_t>(id.index),
-		                    ok ? 1 : 0, path.c_str());
+		                    ok ? 1 : 0, path.c_str(), raw_ok ? 1 : 0,
+		                    static_cast<unsigned long long>(raw.size()), descriptor.fields[7] & 0x1fu,
+		                    ((descriptor.fields[7] >> 5u) & 0x3fffu) + 1u, desc.info.resources.levels);
+		const auto& found = texture_cache.GetImage(id);
+		__android_log_print(ANDROID_LOG_WARN, "CapyPS5-TexDump",
+		                    "  image %u: addr=0x%llx size=%llu %ux%u levels=%u target=%d gpu_modified=%d "
+		                    "gfx7 linear=%d micro_pitch=%u",
+		                    static_cast<uint32_t>(id.index),
+		                    static_cast<unsigned long long>(found.info.data.address),
+		                    static_cast<unsigned long long>(found.info.data.size), found.info.extent.width,
+		                    found.info.extent.height, found.info.resources.levels, found.binding.is_target ? 1 : 0,
+		                    found.IsGpuModified() ? 1 : 0, found.info.gfx7_linear ? 1 : 0,
+		                    found.info.gfx7_micro_pitch);
+		__android_log_print(ANDROID_LOG_WARN, "CapyPS5-TexDump", "  overlapping:%s",
+		                    texture_cache.DebugDescribeImagesAt(address, desc.info.data.size).c_str());
 	}
 #endif
 	auto*      image               = &texture_cache.GetImage(id);
