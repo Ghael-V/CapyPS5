@@ -271,6 +271,17 @@
     <string name="clear_shader_cache">Clear shader cache</string>
     <string name="clear_game_shader_cache">Clear this game\'s shader cache</string>
     <string name="clear_shader_cache_desc">They are compiled again while playing</string>
+    <string name="uninstall_game">Uninstall game</string>
+    <string name="uninstall_game_desc">Deletes the game folder; saves and settings are kept</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="uninstall_confirm_title">Uninstall %1$s?</string>
+    <string name="uninstall_confirm_body">The folder %1$s (%2$s) will be deleted. This cannot be undone. Saves, trophies earned and the game\'s settings are kept.</string>
+    <string name="uninstalling">Deleting…</string>
+    <string name="uninstall_failed">Could not delete the game: %1$s</string>
+    <string name="uninstall_outside_library">Not uninstalled: %1$s is not inside a library folder. Delete it by hand if you want.</string>
+    <string name="uninstall_library_root">Not uninstalled: %1$s is a library folder itself. Delete the game by hand.</string>
+    <string name="uninstall_several_games">Not uninstalled: %1$s holds more than one game. Delete it by hand.</string>
+    <string name="uninstall_missing">The game folder %1$s no longer exists. Refresh the library.</string>
     <string name="shader_cache_empty">There was no shader cache</string>
     <string name="shader_cache_cleared">Shader cache cleared</string>
     <string name="save_log">Save log</string>

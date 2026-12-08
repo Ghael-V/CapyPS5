@@ -269,6 +269,17 @@
     <string name="clear_shader_cache">Borrar caché de shaders</string>
     <string name="clear_game_shader_cache">Borrar caché de shaders de este juego</string>
     <string name="clear_shader_cache_desc">Se vuelven a compilar al jugar</string>
+    <string name="uninstall_game">Desinstalar juego</string>
+    <string name="uninstall_game_desc">Borra la carpeta del juego; las partidas y los ajustes se conservan</string>
+    <string name="uninstall">Desinstalar</string>
+    <string name="uninstall_confirm_title">¿Desinstalar %1$s?</string>
+    <string name="uninstall_confirm_body">Se borrará la carpeta %1$s (%2$s). No se puede deshacer. Las partidas guardadas, los trofeos conseguidos y los ajustes del juego se conservan.</string>
+    <string name="uninstalling">Borrando…</string>
+    <string name="uninstall_failed">No se pudo borrar el juego: %1$s</string>
+    <string name="uninstall_outside_library">No se ha desinstalado: %1$s no está dentro de una carpeta de la biblioteca. Bórrala a mano si quieres.</string>
+    <string name="uninstall_library_root">No se ha desinstalado: %1$s es una carpeta de la biblioteca. Borra el juego a mano.</string>
+    <string name="uninstall_several_games">No se ha desinstalado: %1$s contiene más de un juego. Bórrala a mano.</string>
+    <string name="uninstall_missing">La carpeta del juego %1$s ya no existe. Actualiza la biblioteca.</string>
     <string name="shader_cache_empty">No había caché de shaders</string>
     <string name="shader_cache_cleared">Caché de shaders borrada</string>
     <string name="save_log">Guardar log</string>

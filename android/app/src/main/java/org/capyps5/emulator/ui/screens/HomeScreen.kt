@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
@@ -86,6 +87,9 @@ import org.capyps5.emulator.R
 import org.capyps5.emulator.Settings
 import org.capyps5.emulator.library.ExternalActionActivity
 import org.capyps5.emulator.library.GameLookup
+import org.capyps5.emulator.library.GameRemoval
+import org.capyps5.emulator.ui.components.NoticeAction
+import org.capyps5.emulator.ui.components.NoticeDialog
 import org.capyps5.emulator.library.PlayTime
 import org.capyps5.emulator.library.SaveData
 import org.capyps5.emulator.model.GameItem
@@ -296,6 +300,11 @@ fun HomeScreen(
                 onPlay = { optionsFor = null; onGameSelected(game) },
                 onClearShaderCache = { onClearShaderCache(game.titleId) },
                 onTrophies = { optionsFor = null; trophiesFor = game },
+                onUninstalled = {
+                    optionsFor = null
+                    selected = (selected - 1).coerceAtLeast(0)
+                    onRefresh()
+                },
                 onClose = { optionsFor = null },
             )
         }
@@ -526,11 +535,15 @@ private fun GameOptionsPanel(
     onPlay: () -> Unit,
     onClearShaderCache: () -> String,
     onTrophies: () -> Unit,
+    onUninstalled: () -> Unit,
     onClose: () -> Unit,
 ) {
     var message by remember { mutableStateOf<String?>(null) }
     var row by remember { mutableIntStateOf(0) }
     var editingEffects by remember { mutableStateOf(false) }
+    // The folder an uninstall would delete, once checked; the confirmation shows while set.
+    var removal by remember { mutableStateOf<GameRemoval.Check.Removable?>(null) }
+    var removing by remember { mutableStateOf(false) }
     // "Recommended settings" dialog open (it asks the server as soon as it shows).
     var recommending by remember { mutableStateOf(false) }
     // Read so the rows recompose when a value changes.
@@ -659,12 +672,33 @@ private fun GameOptionsPanel(
                 danger = true,
                 onConfirm = { message = onClearShaderCache() },
             ),
+            SettingItem(
+                context.getString(R.string.uninstall_game), context.getString(R.string.uninstall_game_desc),
+                danger = true,
+                onConfirm = {
+                    if (!removing) scope.launch {
+                        val check = withContext(Dispatchers.IO) { GameRemoval.check(game, settings.libraryPaths) }
+                        when (check) {
+                            is GameRemoval.Check.Removable -> removal = check
+                            is GameRemoval.Check.Refused -> message = context.getString(
+                                when (check.reason) {
+                                    GameRemoval.Reason.OutsideLibrary -> R.string.uninstall_outside_library
+                                    GameRemoval.Reason.LibraryRoot -> R.string.uninstall_library_root
+                                    GameRemoval.Reason.SeveralGames -> R.string.uninstall_several_games
+                                    GameRemoval.Reason.Missing -> R.string.uninstall_missing
+                                },
+                                check.directory,
+                            )
+                        }
+                    }
+                },
+            ),
             SettingItem(context.getString(R.string.play), null, onConfirm = onPlay),
         ) + listOfNotNull(message?.let { SettingItem(it) })
     }
     if (row >= items.size) row = items.size - 1
 
-    OnNavKey(enabled = !editingEffects && !recommending) { key ->
+    OnNavKey(enabled = !editingEffects && !recommending && removal == null) { key ->
         val item = items.getOrNull(row)
         when (key) {
             NavKey.Up -> row = (row - 1).mod(items.size)
@@ -726,6 +760,45 @@ private fun GameOptionsPanel(
             // Taps on the dialog must not reach the scrim behind it, which closes the panel.
             Box(Modifier.fillMaxSize().clickable(enabled = false) {}) {
                 AiConfigDialog(game, settings, onClose = { recommending = false })
+            }
+        }
+        removal?.let { target ->
+            // Cancel comes first, so a stray confirm press keeps the game.
+            Box(Modifier.fillMaxSize().clickable(enabled = false) {}) {
+                NoticeDialog(
+                    title = stringResource(R.string.uninstall_confirm_title, game.titleName),
+                    icon = Icons.Filled.DeleteForever,
+                    actions = listOf(
+                        NoticeAction(stringResource(R.string.cancel)) { if (!removing) removal = null },
+                        NoticeAction(stringResource(R.string.uninstall)) {
+                            if (removing) return@NoticeAction
+                            removing = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) { GameRemoval.delete(target.directory) }
+                                removing = false
+                                removal = null
+                                result.fold(
+                                    onSuccess = { onUninstalled() },
+                                    onFailure = { message = context.getString(R.string.uninstall_failed, it.message.orEmpty()) },
+                                )
+                            }
+                        },
+                    ),
+                    onBack = { if (!removing) removal = null },
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.uninstall_confirm_body,
+                            target.directory.path,
+                            android.text.format.Formatter.formatShortFileSize(context, target.bytes),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Capy.TextSecondary,
+                    )
+                    if (removing) {
+                        Text(stringResource(R.string.uninstalling), style = MaterialTheme.typography.bodyMedium, color = Capy.TextPrimary)
+                    }
+                }
             }
         }
     }
