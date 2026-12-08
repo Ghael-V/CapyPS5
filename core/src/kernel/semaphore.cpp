@@ -10,6 +10,7 @@
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "common/timer.h"
+#include "kernel/memory.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 
@@ -407,7 +408,11 @@ LIB_NAME("Posix", "libkernel");
 
 namespace {
 
-constexpr uint16_t POSIX_SEM_MAGIC        = 0x09fa;
+// The libkernel sem_t layout. Games may initialize it with their own statically linked sem_init
+// (writing the magic, nameid 0xffff and the count) and then call the libkernel sem_wait/sem_post on
+// it, so the count lives in guest memory and any semaphore carrying the magic is accepted.
+constexpr uint16_t POSIX_SEM_MAGIC        = 0x736d;
+constexpr uint16_t POSIX_SEM_NO_NAME      = 0xffff;
 constexpr int      POSIX_SEM_VALUE_MAX    = 0x7fffffff;
 constexpr uint32_t SIGNAL_APC_POLL_MICROS = 10000;
 
@@ -421,11 +426,20 @@ struct PosixSemGuest {
 
 static_assert(sizeof(PosixSemGuest) == 16);
 
+// Host-side waiting for one guest semaphore. The count itself is read from and written to the guest
+// structure, so a semaphore the game re-initialized in place picks up its new value.
 class PosixSemPrivate {
 public:
-	PosixSemPrivate(PosixSemGuest* guest, unsigned int value, uint32_t flags)
-	    : m_guest(guest), m_count(static_cast<int>(value)) {
-		SyncGuest(flags);
+	explicit PosixSemPrivate(PosixSemGuest* guest): m_guest(guest) {}
+
+	void Init(unsigned int value, uint32_t flags) {
+		Common::LockGuard lock(m_mutex);
+
+		m_guest->nameid      = POSIX_SEM_NO_NAME;
+		m_guest->has_waiters = 0;
+		m_guest->count       = value;
+		m_guest->flags       = flags;
+		m_guest->magic       = POSIX_SEM_MAGIC;
 	}
 
 	int Wait(uint32_t* micros) {
@@ -436,14 +450,13 @@ public:
 		Common::Timer timer;
 		timer.Start();
 
-		while (m_count <= 0) {
+		while (Count() <= 0) {
 			if (timed_wait && elapsed >= *micros) {
-				SyncGuest();
 				return POSIX_ETIMEDOUT;
 			}
 
 			m_waiters++;
-			SyncGuest();
+			m_guest->has_waiters = 1;
 
 			if (timed_wait) {
 				m_cond_var.WaitFor(&m_mutex, *micros - elapsed);
@@ -456,11 +469,11 @@ public:
 			m_mutex.Lock();
 
 			m_waiters--;
-			elapsed = static_cast<uint32_t>(timer.GetTimeS() * 1000000.0);
+			m_guest->has_waiters = (m_waiters > 0 ? 1u : 0u);
+			elapsed              = static_cast<uint32_t>(timer.GetTimeS() * 1000000.0);
 		}
 
-		m_count--;
-		SyncGuest();
+		m_guest->count = static_cast<uint32_t>(Count() - 1);
 
 		return OK;
 	}
@@ -468,13 +481,11 @@ public:
 	int TryWait() {
 		Common::LockGuard lock(m_mutex);
 
-		if (m_count <= 0) {
-			SyncGuest();
+		if (Count() <= 0) {
 			return POSIX_EAGAIN;
 		}
 
-		m_count--;
-		SyncGuest();
+		m_guest->count = static_cast<uint32_t>(Count() - 1);
 
 		return OK;
 	}
@@ -482,12 +493,11 @@ public:
 	int Post() {
 		Common::LockGuard lock(m_mutex);
 
-		if (m_count == POSIX_SEM_VALUE_MAX) {
+		if (Count() >= POSIX_SEM_VALUE_MAX) {
 			return POSIX_EOVERFLOW;
 		}
 
-		m_count++;
-		SyncGuest();
+		m_guest->count = static_cast<uint32_t>(Count() + 1);
 		m_cond_var.Signal();
 
 		return OK;
@@ -496,26 +506,15 @@ public:
 	int GetValue() {
 		Common::LockGuard lock(m_mutex);
 
-		return m_count;
+		return Count();
 	}
 
 private:
-	void SyncGuest(uint32_t flags = std::numeric_limits<uint32_t>::max()) {
-		if (m_guest != nullptr) {
-			m_guest->magic       = POSIX_SEM_MAGIC;
-			m_guest->nameid      = 0;
-			m_guest->has_waiters = (m_waiters > 0 ? 1u : 0u);
-			m_guest->count       = static_cast<uint32_t>(m_count);
-			if (flags != std::numeric_limits<uint32_t>::max()) {
-				m_guest->flags = flags;
-			}
-		}
-	}
+	[[nodiscard]] int Count() const { return static_cast<int>(m_guest->count); }
 
 	Common::Mutex   m_mutex;
 	Common::CondVar m_cond_var;
 	PosixSemGuest*  m_guest   = nullptr;
-	int             m_count   = 0;
 	uint32_t        m_waiters = 0;
 };
 
@@ -527,15 +526,28 @@ static int PosixToKernel(int posix_errno) {
 	                                               : LibKernel::KERNEL_ERROR_EINVAL);
 }
 
+// The waiting state of an initialized semaphore, created on first use for one the game set up itself.
 static PosixSemPrivate* GetSem(void* sem) {
 	if (sem == nullptr) {
 		return nullptr;
 	}
 
+	auto* guest = static_cast<PosixSemGuest*>(sem);
+
 	Common::LockGuard lock(g_posix_sem_mutex);
 
-	const auto it = g_posix_sems.find(static_cast<PosixSemGuest*>(sem));
-	return (it != g_posix_sems.end() ? it->second : nullptr);
+	if (const auto it = g_posix_sems.find(guest); it != g_posix_sems.end()) {
+		return (guest->magic == POSIX_SEM_MAGIC ? it->second : nullptr);
+	}
+
+	if (!LibKernel::Memory::IsHostRangeMapped(reinterpret_cast<uint64_t>(sem), sizeof(PosixSemGuest)) ||
+	    guest->magic != POSIX_SEM_MAGIC) {
+		return nullptr;
+	}
+
+	auto* obj = new PosixSemPrivate(guest);
+	g_posix_sems.insert({guest, obj});
+	return obj;
 }
 
 static int SetErrnoReturn(int posix_errno) {
@@ -548,19 +560,21 @@ static int SemInitImpl(void* sem, int pshared, unsigned int value, const char* n
 		return POSIX_EINVAL;
 	}
 
-	auto* guest = static_cast<PosixSemGuest*>(sem);
-	auto* obj   = new PosixSemPrivate(guest, value, static_cast<uint32_t>(pshared));
+	auto*            guest = static_cast<PosixSemGuest*>(sem);
+	PosixSemPrivate* obj   = nullptr;
 
 	{
 		Common::LockGuard lock(g_posix_sem_mutex);
 
 		if (auto it = g_posix_sems.find(guest); it != g_posix_sems.end()) {
-			delete it->second;
-			it->second = obj;
+			obj = it->second;
 		} else {
+			obj = new PosixSemPrivate(guest);
 			g_posix_sems.insert({guest, obj});
 		}
 	}
+
+	obj->Init(value, static_cast<uint32_t>(pshared));
 
 	static std::atomic<uint32_t> log_count {0};
 	const auto                   count = log_count.fetch_add(1);
@@ -584,12 +598,13 @@ static int SemDestroyImpl(void* sem) {
 		Common::LockGuard lock(g_posix_sem_mutex);
 
 		const auto it = g_posix_sems.find(guest);
-		if (it == g_posix_sems.end()) {
+		if (it != g_posix_sems.end()) {
+			obj = it->second;
+			g_posix_sems.erase(it);
+		} else if (!LibKernel::Memory::IsHostRangeMapped(reinterpret_cast<uint64_t>(sem), sizeof(PosixSemGuest)) ||
+		           guest->magic != POSIX_SEM_MAGIC) {
 			return POSIX_EINVAL;
 		}
-
-		obj = it->second;
-		g_posix_sems.erase(it);
 	}
 
 	delete obj;

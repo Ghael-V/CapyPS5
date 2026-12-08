@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -3711,6 +3712,54 @@ LIB_DEFINE(InitCoredump_1) {
 
 } // namespace Coredump
 
+namespace NamedObj {
+
+// __sys_namedobj_create / __sys_namedobj_delete (raw syscalls 557 and 558). libc registers
+// objects such as user mutexes and event queues under a name and keeps the returned ID, packed
+// into 16 bits, to delete them later; nothing else looks the objects up. A retail console holds
+// 4,096 live objects per process (EAGAIN past that) and takes names of up to 31 bytes
+// (ENAMETOOLONG from 32).
+constexpr int MaxObjects = 4096;
+constexpr size_t MaxName = 32;
+
+static std::mutex                     g_mutex;
+static std::array<bool, MaxObjects + 1> g_used {};
+
+static int Fail(int posix_errno) {
+	*Posix::GetErrorAddr() = posix_errno;
+	return -1;
+}
+
+static int KYTY_SYSV_ABI Create(const char* name, uint64_t object, int type) {
+	if (name == nullptr) {
+		return Fail(Posix::POSIX_EFAULT);
+	}
+	if (strnlen(name, MaxName) >= MaxName) {
+		return Fail(Posix::POSIX_ENAMETOOLONG);
+	}
+	std::lock_guard lock(g_mutex);
+	for (int id = 1; id <= MaxObjects; id++) {
+		if (!g_used[id]) {
+			g_used[id] = true;
+			LOGF("namedobj create '%s' object=0x%016" PRIx64 " type=%d -> %d\n", name, object, type, id);
+			return id;
+		}
+	}
+	return Fail(Posix::POSIX_EAGAIN);
+}
+
+static int KYTY_SYSV_ABI Delete(int id, int type) {
+	std::lock_guard lock(g_mutex);
+	if (id < 1 || id > MaxObjects || !g_used[id]) {
+		return Fail(Posix::POSIX_ESRCH);
+	}
+	g_used[id] = false;
+	LOGF("namedobj delete %d type=%d\n", id, type);
+	return 0;
+}
+
+} // namespace NamedObj
+
 LIB_DEFINE(InitLibKernel_1_FS) {
 	LIB_FUNC("1G3lF1Gg1k8", FileSystem::KernelOpen);
 	LIB_FUNC("UK2Tl2DWUns", FileSystem::KernelClose);
@@ -3990,6 +4039,8 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("BPE9s9vQQXo", Posix::mmap);
 	InitLibKernel_1_FS(s);
 	InitLibKernel_1_Mem(s);
+	LIB_FUNC("3CNY4Z0Luc8", NamedObj::Create);
+	LIB_FUNC("E7CmfLfeSuQ", NamedObj::Delete);
 	InitLibKernel_1_Equeue(s);
 	InitLibKernel_1_EventFlag(s);
 	InitLibKernel_1_Semaphore(s);
