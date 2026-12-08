@@ -84,6 +84,9 @@ public:
 	void CopyMip(Image& source, uint32_t mip, uint32_t layer);
 	// Copies the mip-sized region at source_offset of source's level 0 into mip and layer.
 	void CopyMipRegion(Image& source, uint32_t mip, uint32_t layer, vk::Offset3D source_offset);
+	// Copies the top-left corner of source's level 0, as large as mip, into mip and layer: a
+	// level drawn into a larger render target (resampled when the two are scaled differently).
+	void CopyMipCorner(Image& source, uint32_t mip, uint32_t layer);
 
 	void InvalidateCpuWrite(uint64_t vaddr, uint64_t size) {
 		if (ImageRangeOverlaps(info.data.address, info.data.size, vaddr, size)) {

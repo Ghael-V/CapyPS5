@@ -20,6 +20,7 @@
 #include "kernel/memory.h"
 
 #include <algorithm>
+#include <cmath>
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
@@ -936,6 +937,44 @@ void Image::CopyMipRegion(Image& source, uint32_t mip, uint32_t layer, vk::Offse
 	                  vk::ImageLayout::eTransferDstOptimal, copy_count, copies.data());
 	Transit(vk::ImageLayout::eGeneral,
 	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command);
+}
+
+void Image::CopyMipCorner(Image& source, uint32_t mip, uint32_t layer) {
+	if (source.scale == scale) {
+		CopyMipRegion(source, mip, layer, {0, 0, 0});
+		return;
+	}
+	const auto aspect = FullAspectMask(backing.format);
+	EXIT_IF(source.backing.samples != backing.samples || mip >= backing.mip_levels || layer >= backing.layers);
+	if (aspect != vk::ImageAspectFlagBits::eColor || FullAspectMask(source.backing.format) != aspect) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Scale", 0x53434f524eull,
+		                             "corner copy between differently scaled depth images skipped");
+		return;
+	}
+	m_scheduler.EndRendering();
+	// The same guest texels on both sides: the level's guest size at the source's scale.
+	const auto level_width  = std::max(info.extent.width >> mip, 1u);
+	const auto level_height = std::max(info.extent.height >> mip, 1u);
+	const auto source_width =
+	    std::clamp(static_cast<uint32_t>(std::ceil(static_cast<float>(level_width) * source.scale)), 1u,
+	               source.backing.extent.width);
+	const auto source_height =
+	    std::clamp(static_cast<uint32_t>(std::ceil(static_cast<float>(level_height) * source.scale)), 1u,
+	               source.backing.extent.height);
+	auto command = m_scheduler.Current().Handle();
+	Transit(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite, {}, command);
+	source.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {}, command);
+	const auto    layers = std::min(source.backing.layers, backing.layers - layer);
+	vk::ImageBlit region {};
+	region.srcSubresource = {aspect, 0, 0, layers};
+	region.dstSubresource = {aspect, mip, layer, layers};
+	region.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(source_width), static_cast<int32_t>(source_height), 1};
+	region.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(std::max(backing.extent.width >> mip, 1u)),
+	                                      static_cast<int32_t>(std::max(backing.extent.height >> mip, 1u)), 1};
+	command.blitImage(source.backing.image, vk::ImageLayout::eTransferSrcOptimal, backing.image,
+	                  vk::ImageLayout::eTransferDstOptimal, region, vk::Filter::eNearest);
+	Transit(vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {},
+	        command);
 }
 
 void Image::UploadScaled(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffer,

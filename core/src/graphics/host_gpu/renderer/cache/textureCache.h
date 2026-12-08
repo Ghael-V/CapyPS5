@@ -258,7 +258,8 @@ private:
 	[[nodiscard]] bool CopyD16(Image& destination, Image& source);
 	void               CopyImage(ImageId destination, ImageId source);
 	[[nodiscard]] ImageId AssociateStencil(ImageId depth, GuestRange stencil);
-	void CopyImageMip(ImageId destination, ImageId source, uint32_t mip, uint32_t layer);
+	// `corner`: source is larger than the level; its top-left corner is copied.
+	void CopyImageMip(ImageId destination, ImageId source, uint32_t mip, uint32_t layer, bool corner = false);
 	// Copies each tail level of one layer from a view of its whole mip-tail block.
 	void CopyImageMipTail(ImageId destination, ImageId source, uint32_t layer);
 	void ValidateImageDesc(const ImageDesc& desc) const;

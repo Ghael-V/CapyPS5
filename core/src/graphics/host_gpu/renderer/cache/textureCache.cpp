@@ -1210,7 +1210,7 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 }
 
 void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint32_t mip,
-                                uint32_t layer) {
+                                uint32_t layer, bool corner) {
 	RefreshCopySource(source_id);
 	auto& destination = m_slot_images[destination_id];
 	auto& source      = m_slot_images[source_id];
@@ -1218,7 +1218,11 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 	if (source.IsBufferModified() || source.backing.samples != destination.backing.samples) {
 		EXIT("TextureCache: invalid mip-copy ownership or sample count\n");
 	}
-	destination.CopyMip(source, mip, layer);
+	if (corner) {
+		destination.CopyMipCorner(source, mip, layer);
+	} else {
+		destination.CopyMip(source, mip, layer);
+	}
 	if (source.IsGpuModified()) {
 		destination.MarkGpuModified();
 		if (source.IsReadTracked()) {
@@ -2189,8 +2193,13 @@ void TextureCache::AdoptGfx7MicroLevels(ImageId id, const ImageIds& candidates) 
 			const auto layout = info.Gfx7MicroLevelLayout(level);
 			const auto base   = info.data.address + info.Gfx7MicroLevelOffset(level);
 			const auto slice  = layout.size * layout.groups;
-			if (target->info.extent.width != extent.width || target->info.extent.height != extent.height ||
-			    target->info.data.address < base || slice == 0 ||
+			// A target can also be larger than the level: one sized by its padded pitch and height,
+			// with the level drawn in its top-left corner. Its rows then are the level's rows.
+			const bool exact  = target->info.extent.width == extent.width && target->info.extent.height == extent.height;
+			const bool corner = !exact && info.tiling.texel_width == 1u && info.tiling.texel_height == 1u &&
+			                    target->info.extent.width == layout.pitch &&
+			                    target->info.extent.height >= extent.height && target->info.data.address == base;
+			if ((!exact && !corner) || target->info.data.address < base || slice == 0 ||
 			    (target->info.data.address - base) % slice != 0) {
 				continue;
 			}
@@ -2208,7 +2217,7 @@ void TextureCache::AdoptGfx7MicroLevels(ImageId id, const ImageIds& candidates) 
 			                             info.extent.height, level, static_cast<unsigned long long>(first),
 			                             static_cast<unsigned long long>(target->info.data.address),
 			                             target->info.resources.layers);
-			CopyImageMip(id, candidate, level, static_cast<uint32_t>(first));
+			CopyImageMip(id, candidate, level, static_cast<uint32_t>(first), corner);
 			newest = std::max(newest, target->gpu_write_serial);
 			break;
 		}
