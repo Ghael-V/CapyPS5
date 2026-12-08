@@ -948,9 +948,11 @@ if (ANDROID)
 
 	add_library(capyps5 SHARED
 		"${KYTY_SOURCE_DIR}/android/capyps5_jni.cpp"
+		"${KYTY_SOURCE_DIR}/android/pkgInstall.cpp"
 		"${KYTY_SOURCE_DIR}/common/platform/glibcCompatAndroid.cpp"
 		${kyty_emulator_src}
 	)
+	set_source_files_properties("${KYTY_SOURCE_DIR}/android/pkgInstall.cpp" PROPERTIES COMPILE_OPTIONS "-fexceptions")
 	target_link_options(capyps5 PRIVATE "-Wl,-Bsymbolic" "-Wl,-Bsymbolic-functions")
 	target_link_libraries(capyps5 ${kyty_emulator_link_libraries} FEXCore JemallocLibs log android ${CMAKE_DL_LIBS})
 	target_compile_definitions(capyps5 PRIVATE "CAPY_FEX_PRESERVE_ALL=$<BOOL:${HAS_CLANG_PRESERVE_ALL}>")

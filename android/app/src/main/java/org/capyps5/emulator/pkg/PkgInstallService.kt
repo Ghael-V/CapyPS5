@@ -91,6 +91,7 @@ class PkgInstallService : Service() {
                 val manager = getSystemService(NotificationManager::class.java)
                 val result = PkgInstaller(this, root).install(
                     source,
+                    nativePath = "/proc/self/fd/${descriptor.fd}",
                     onProgress = { done, total ->
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastUpdate >= 400 || done == total) {

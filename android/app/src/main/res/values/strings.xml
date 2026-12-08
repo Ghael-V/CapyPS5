@@ -510,7 +510,7 @@
     <string name="pkg_failed_title">Could not install the package</string>
     <string name="pkg_cancelled_title">Install cancelled</string>
     <string name="pkg_err_not_pkg">This file is not a PS4 or PS5 package.</string>
-    <string name="pkg_err_ps5">PS5 packages cannot be installed yet.</string>
+    <string name="pkg_err_ps5_retail">This is a retail PS5 package. Only fake-signed (debug) PS5 packages can be installed: retail ones need keys that never leave the console.</string>
     <string name="pkg_err_needs_key">This package is not fake-signed and there is no key for it (%1$s). Add the key from your own console in Settings → Folders → Import package keys.</string>
     <string name="pkg_err_addon">Add-on content (DLC) is not supported yet.</string>
     <string name="pkg_err_delta">This is a delta update, which only patches the files it changes. Use a full update package.</string>

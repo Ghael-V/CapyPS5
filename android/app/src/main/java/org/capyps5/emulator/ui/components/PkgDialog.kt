@@ -77,7 +77,7 @@ fun PkgDialog(state: State, onHide: () -> Unit, onCancel: () -> Unit, onClose: (
         ) {
             val text = when (state.reason) {
                 Reason.NotPkg -> stringResource(R.string.pkg_err_not_pkg)
-                Reason.Ps5 -> stringResource(R.string.pkg_err_ps5)
+                Reason.Ps5Retail -> stringResource(R.string.pkg_err_ps5_retail)
                 Reason.NeedsKey -> stringResource(R.string.pkg_err_needs_key, state.detail)
                 Reason.AddOn -> stringResource(R.string.pkg_err_addon)
                 Reason.DeltaPatch -> stringResource(R.string.pkg_err_delta)

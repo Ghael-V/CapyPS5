@@ -120,6 +120,11 @@ class MainActivity : CapyActivity() {
             launchGame(GameItem.fromGameDir(dir, File(elf)))
         }
 
+        // `adb shell am start ... --es install_pkg <path>` installs a package file into the main library folder.
+        intent?.getStringExtra("install_pkg")?.takeIf { File(it).isFile }?.let { pkg ->
+            PkgInstallService.start(this, android.net.Uri.fromFile(File(pkg)), settings.libraryPath)
+        }
+
         setContent {
             CapyPS5Theme {
                 val games = remember { mutableStateListOf<GameItem>() }

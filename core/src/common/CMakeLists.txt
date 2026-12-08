@@ -14,7 +14,16 @@ if(KYTY_CLANG_CL)
 	set_source_files_properties(${common_src} PROPERTIES COMPILE_FLAGS "-Wno-pragma-pack")
 endif()
 
-add_library(common STATIC ${common_src} ${common_headers})
+# PS5 package reader (KytyPS5 pull request #2645). It reports failures with PkgException,
+# so it is built with exceptions although the project is not.
+file(GLOB common_pkg_src CONFIGURE_DEPENDS "pkg/*.cpp" "pkg/kraken/*.cpp")
+if(KYTY_CLANG_CL OR MSVC)
+	set_source_files_properties(${common_pkg_src} PROPERTIES COMPILE_OPTIONS "/EHsc")
+elseif(CLANG OR GCC)
+	set_source_files_properties(${common_pkg_src} PROPERTIES COMPILE_OPTIONS "-fexceptions")
+endif()
+
+add_library(common STATIC ${common_src} ${common_pkg_src} ${common_headers})
 
 target_include_directories(common
 	PUBLIC ${KYTY_SOURCE_DIR}

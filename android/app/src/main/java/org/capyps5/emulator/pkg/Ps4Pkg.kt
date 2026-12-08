@@ -21,7 +21,7 @@ interface PkgSource {
 }
 
 class PkgException(val reason: Reason, message: String) : Exception(message) {
-    enum class Reason { NotPkg, Ps5, NeedsKey, AddOn, DeltaPatch, Corrupt, Unsupported, NoSpace, Installed, Cancelled }
+    enum class Reason { NotPkg, Ps5Retail, NeedsKey, AddOn, DeltaPatch, Corrupt, Unsupported, NoSpace, Installed, Cancelled }
 }
 
 /** One entry of the package's file table (sce_sys files and keys). */
@@ -131,7 +131,6 @@ class Ps4Pkg private constructor(private val source: PkgSource, header: ByteArra
             source.readFully(0, header, 0, header.size)
             val magic = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN).getInt(0)
             if (magic != MAGIC_PS4) {
-                if (magic == MAGIC_PS5) throw PkgException(PkgException.Reason.Ps5, "PS5 package")
                 throw PkgException(PkgException.Reason.NotPkg, "not a package")
             }
             val pkg = Ps4Pkg(source, header)
@@ -143,6 +142,10 @@ class Ps4Pkg private constructor(private val source: PkgSource, header: ByteArra
 
         /** First four bytes of a PS5 package ("\x7FFIH"). */
         const val MAGIC_PS5 = 0x7F464948
+
+        /** Whether [head] starts like a PS5 package. */
+        fun isPs5(head: ByteArray): Boolean =
+            head.size >= 4 && ByteBuffer.wrap(head).order(ByteOrder.BIG_ENDIAN).getInt(0) == MAGIC_PS5
 
         /** Whether [head] (the file's first bytes) looks like a PS4 or PS5 package. */
         fun looksLikePackage(head: ByteArray): Boolean {

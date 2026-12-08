@@ -69,6 +69,17 @@ object NativeBridge {
     /** Cumulative counters; layout matches nativeGetStats() in capyps5_jni.cpp. */
     external fun nativeGetStats(): LongArray
 
+    /** Progress of a package extraction; returning false cancels it. */
+    fun interface PkgProgress {
+        fun onProgress(done: Long, total: Long): Boolean
+    }
+
+    /** Fake/debug PS5 package at [path]: "titleId	contentId	totalBytes", or "!reason	message". */
+    external fun nativePs5PkgInfo(path: String): String
+
+    /** Writes the package's files into [outDir]: "" on success, or "!reason	message". */
+    external fun nativePs5PkgExtract(path: String, outDir: String, listener: PkgProgress): String
+
     const val STAT_GAME_FRAMES = 0
     const val STAT_HOST_PRESENTS = 1
     const val STAT_MAX_FRAME_NS = 2 // reset to 0 on every read
