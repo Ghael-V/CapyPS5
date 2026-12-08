@@ -121,9 +121,7 @@ class MainActivity : CapyActivity() {
         }
 
         // `adb shell am start ... --es install_pkg <path>` installs a package file into the main library folder.
-        intent?.getStringExtra("install_pkg")?.takeIf { File(it).isFile }?.let { pkg ->
-            PkgInstallService.start(this, android.net.Uri.fromFile(File(pkg)), settings.libraryPath)
-        }
+        intent?.let(::installPkgExtra)
 
         setContent {
             CapyPS5Theme {
@@ -264,9 +262,16 @@ class MainActivity : CapyActivity() {
         GameActivity.launch(this, game)
     }
 
+    private fun installPkgExtra(intent: Intent) {
+        val pkg = intent.getStringExtra("install_pkg") ?: return
+        android.util.Log.i("CapyPS5-Pkg", "install_pkg $pkg (exists=${File(pkg).isFile}, root=${settings.libraryPath})")
+        if (File(pkg).isFile) PkgInstallService.start(this, android.net.Uri.fromFile(File(pkg)), settings.libraryPath)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        installPkgExtra(intent)
         intent.getStringExtra(EXTRA_OPEN_OPTIONS)?.let { openOptionsFor = it }
     }
 

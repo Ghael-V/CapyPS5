@@ -36,7 +36,7 @@ class PkgInstallService : Service() {
     sealed interface State {
         data object Idle : State
         data class Running(val name: String, val done: Long, val total: Long) : State
-        data class Done(val titleId: String, val directory: String, val isPatch: Boolean) : State
+        data class Done(val titleId: String, val name: String, val directory: String, val isPatch: Boolean) : State
         data class Failed(val reason: PkgException.Reason?, val detail: String) : State
     }
 
@@ -102,7 +102,9 @@ class PkgInstallService : Service() {
                     },
                     cancelled = { cancelRequested },
                 )
-                return State.Done(result.titleId, result.directory.absolutePath, result.isPatch)
+                val title = runCatching { org.capyps5.emulator.model.GameItem.fromGameDir(result.directory).titleName }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: result.titleId
+                return State.Done(result.titleId, title, result.directory.absolutePath, result.isPatch)
             }
         }
     }

@@ -64,7 +64,7 @@ fun PkgDialog(state: State, onHide: () -> Unit, onCancel: () -> Unit, onClose: (
             onBack = onClose,
         ) {
             Text(
-                stringResource(if (state.isPatch) R.string.pkg_done_patch else R.string.pkg_done_game, state.titleId),
+                stringResource(if (state.isPatch) R.string.pkg_done_patch else R.string.pkg_done_game, state.name),
                 style = MaterialTheme.typography.bodyMedium, color = Capy.TextPrimary,
             )
             Text(state.directory, style = MaterialTheme.typography.bodySmall, color = Capy.TextSecondary)
