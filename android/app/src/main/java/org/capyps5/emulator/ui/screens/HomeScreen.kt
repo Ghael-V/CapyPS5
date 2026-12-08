@@ -307,6 +307,7 @@ fun HomeScreen(
                 settings = settings,
                 versionText = versionText,
                 onAddFolder = { folderPicker.launch(null) },
+                onInstallPkg = { showSettings = false; filePicker.launch(arrayOf("*/*")) },
                 onImportDriver = { driverPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 driverMessage = driverMessage,
                 onClearShaderCache = { onClearShaderCache(null) },

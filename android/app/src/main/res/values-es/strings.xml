@@ -460,4 +460,33 @@
     <string name="saves_import_other_game">Este archivo tiene partidas de otro juego (%1$s).</string>
     <string name="external_game_running">Hay un juego en marcha. Ciérralo primero.</string>
     <string name="external_game_unknown">Este juego no está en la biblioteca de CapyPS5</string>
+    <!-- Paquetes de juego (PKG) -->
+    <string name="pkg_channel">Instalación de paquetes</string>
+    <string name="pkg_installing">Instalando paquete</string>
+    <string name="pkg_preparing">Leyendo el paquete…</string>
+    <string name="pkg_progress">%1$s de %2$s · %3$d%%</string>
+    <string name="pkg_background_note">Puedes seguir usando la app: la instalación continúa en segundo plano.</string>
+    <string name="pkg_hide">Ocultar</string>
+    <string name="pkg_cancel">Cancelar</string>
+    <string name="pkg_done_title">Paquete instalado</string>
+    <string name="pkg_done_game">%1$s ya está en tu biblioteca.</string>
+    <string name="pkg_done_patch">La actualización de %1$s se ha aplicado sobre el juego.</string>
+    <string name="pkg_failed_title">No se pudo instalar el paquete</string>
+    <string name="pkg_cancelled_title">Instalación cancelada</string>
+    <string name="pkg_err_not_pkg">Este archivo no es un paquete de PS4 ni de PS5.</string>
+    <string name="pkg_err_ps5">Todavía no se pueden instalar paquetes de PS5.</string>
+    <string name="pkg_err_needs_key">Este paquete no tiene firma fake y no hay clave para él (%1$s). Añade la clave de tu propia consola en Ajustes → Carpetas → Importar claves de paquetes.</string>
+    <string name="pkg_err_addon">El contenido adicional (DLC) todavía no es compatible.</string>
+    <string name="pkg_err_delta">Es una actualización delta, que solo parchea los archivos que cambian. Usa un paquete de actualización completo.</string>
+    <string name="pkg_err_installed">Este juego ya está instalado en %1$s. Borra esa carpeta para instalarlo de nuevo.</string>
+    <string name="pkg_err_space">No hay espacio suficiente: faltan %1$s.</string>
+    <string name="pkg_err_cancelled">No ha quedado nada a medias.</string>
+    <string name="pkg_err_corrupt">El paquete está dañado o usa un formato que CapyPS5 aún no lee (%1$s).</string>
+    <string name="pkg_err_other">Algo ha fallado: %1$s</string>
+    <string name="pkg_install">Instalar paquete (PKG)</string>
+    <string name="pkg_install_desc">Desempaqueta un juego o una actualización en tu carpeta principal de la biblioteca</string>
+    <string name="pkg_keys_import">Importar claves de paquetes</string>
+    <string name="pkg_keys_import_desc">Archivo de texto con un Content ID o Title ID y su EKPFS por línea, sacados de tu propia consola. Guardadas: %1$d</string>
+    <string name="pkg_keys_imported">Claves importadas: %1$d</string>
+    <string name="pkg_keys_none">No se han encontrado claves en ese archivo</string>
 </resources>

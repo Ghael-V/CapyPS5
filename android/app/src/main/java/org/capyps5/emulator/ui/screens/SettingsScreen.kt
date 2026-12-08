@@ -108,6 +108,7 @@ fun SettingsScreen(
     settings: Settings,
     versionText: String,
     onAddFolder: () -> Unit,
+    onInstallPkg: () -> Unit,
     onImportDriver: () -> Unit,
     driverMessage: String?,
     onClearShaderCache: () -> String,
@@ -118,6 +119,15 @@ fun SettingsScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var showDrivers by remember { mutableStateOf(false) }
     var showEffects by remember { mutableStateOf(false) }
+    var pkgKeysMessage by remember { mutableStateOf<String?>(null) }
+    val pkgKeysPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val added = runCatching { org.capyps5.emulator.pkg.PkgKeys.import(context, uri) }.getOrDefault(0)
+        pkgKeysMessage = if (added > 0) context.getString(R.string.pkg_keys_imported, added)
+        else context.getString(R.string.pkg_keys_none)
+    }
     // Read so the option rows recompose when a value changes.
     val optionsVersion = settings.coreOptionsVersion
 
@@ -132,6 +142,7 @@ fun SettingsScreen(
 
     val categories = remember(
         optionsVersion, settings.libraryPaths, message, driverMessage, settings.updateChecks, settings.developerTools,
+        pkgKeysMessage,
     ) {
         listOf(
             SettingsCategory(context.getString(R.string.category_graphics), Icons.Outlined.Image) {
@@ -253,9 +264,23 @@ fun SettingsScreen(
                         ),
                         onConfirm = if (settings.libraryPaths.size > 1) ({ settings.removeLibraryPath(path) }) else null,
                     )
-                } + SettingItem(
-                    context.getString(R.string.folder_add), context.getString(R.string.folder_add_desc),
-                    onConfirm = onAddFolder,
+                } + listOfNotNull(
+                    SettingItem(
+                        context.getString(R.string.folder_add), context.getString(R.string.folder_add_desc),
+                        onConfirm = onAddFolder,
+                    ),
+                    SettingItem(
+                        context.getString(R.string.pkg_install), context.getString(R.string.pkg_install_desc),
+                        onConfirm = onInstallPkg,
+                    ),
+                    SettingItem(
+                        context.getString(R.string.pkg_keys_import),
+                        context.getString(
+                            R.string.pkg_keys_import_desc, org.capyps5.emulator.pkg.PkgKeys.count(context),
+                        ),
+                        onConfirm = { pkgKeysPicker.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                    ),
+                    pkgKeysMessage?.let { SettingItem(it) },
                 )
             },
             SettingsCategory(context.getString(R.string.category_system), Icons.Outlined.Settings) {

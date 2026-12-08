@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- The updater hands downloaded releases to the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Game packages (PKG) are installed by a foreground service that shows its progress. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <permission
         android:name="${applicationId}.permission.READ_SAVES"
@@ -44,6 +48,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".pkg.PkgInstallService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Each game runs in its own process, so leaving it frees the emulator completely. -->
         <activity

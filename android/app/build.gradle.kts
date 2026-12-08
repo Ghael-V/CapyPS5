@@ -92,6 +92,16 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
 
+    testImplementation("junit:junit:4.13.2")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Package reader test inputs: ./gradlew testDebugUnitTest -Pcapy.pkg=<file> -Pcapy.expected=<dir>
+tasks.withType<Test>().configureEach {
+    listOf("capy.pkg", "capy.expected").forEach { key ->
+        project.findProperty(key)?.let { systemProperty(key, it.toString()) }
+    }
+    testLogging { showStandardStreams = true }
 }

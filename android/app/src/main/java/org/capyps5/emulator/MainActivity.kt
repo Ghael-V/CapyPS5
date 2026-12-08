@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import org.capyps5.emulator.aiconfig.AiConfigStore
 import org.capyps5.emulator.aiconfig.AiRevertedDialog
 import org.capyps5.emulator.model.GameItem
+import org.capyps5.emulator.pkg.PkgInstallService
 import org.capyps5.emulator.ui.NavKey
 import org.capyps5.emulator.ui.OnNavKey
 import org.capyps5.emulator.ui.screens.HomeScreen
@@ -52,6 +54,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.capyps5.emulator.ui.components.PkgDialog
 import org.capyps5.emulator.ui.components.SupportDialog
 import org.capyps5.emulator.ui.components.UpdateDialog
 import org.capyps5.emulator.ui.components.WhatsNewDialog
@@ -76,6 +79,8 @@ class MainActivity : CapyActivity() {
     private var openOptionsFor by mutableStateOf<String?>(null)
     // Bumped each time the launcher is shown again, e.g. after a game.
     private var resumes by mutableIntStateOf(0)
+    // The install progress card was put away; the install goes on and its result still shows.
+    private var pkgDialogHidden by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +127,7 @@ class MainActivity : CapyActivity() {
                     games.clear()
                     games.addAll(scanLibrary())
                 }
+                val pkgState by PkgInstallService.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
                     HomeScreen(
                         games = games,
@@ -131,6 +137,18 @@ class MainActivity : CapyActivity() {
                         onGameSelected = ::launchGame,
                         onAddGameFile = { uriString ->
                             lifecycleScope.launch {
+                                // A PS4/PS5 package is installed into the library instead of launched.
+                                if (uriString.startsWith("content://")) {
+                                    val uri = android.net.Uri.parse(uriString)
+                                    if (withContext(Dispatchers.IO) { PkgInstallService.isPackage(this@MainActivity, uri) }) {
+                                        runCatching {
+                                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        pkgDialogHidden = false
+                                        PkgInstallService.start(this@MainActivity, uri, settings.libraryPath)
+                                        return@launch
+                                    }
+                                }
                                 // Content-resolver reads of a picked eboot can be large;
                                 // keep them off the main thread, then launch the game.
                                 val localFile = withContext(Dispatchers.IO) {
@@ -162,13 +180,28 @@ class MainActivity : CapyActivity() {
                         openOptionsFor = openOptionsFor,
                         onOptionsOpened = { openOptionsFor = null },
                         refreshKey = resumes,
-                        overlayActive = lastError != null || aiReverted.isNotEmpty() || showWhatsNew || update != null || showSupport,
+                        overlayActive = (pkgState != PkgInstallService.State.Idle && !pkgDialogHidden) ||
+                            lastError != null || aiReverted.isNotEmpty() || showWhatsNew || update != null || showSupport,
                     )
                     // One notice at a time: the crash report, undone recommended settings, what's new,
                     // an update, the support card.
                     val report = lastError
                     val pending = update
+                    // A finished install shows up in the library at once.
+                    LaunchedEffect(pkgState) {
+                        if (pkgState is PkgInstallService.State.Done) {
+                            games.clear()
+                            games.addAll(scanLibrary())
+                        }
+                        if (pkgState !is PkgInstallService.State.Running) pkgDialogHidden = false
+                    }
                     when {
+                        pkgState != PkgInstallService.State.Idle && !pkgDialogHidden -> PkgDialog(
+                            state = pkgState,
+                            onHide = { pkgDialogHidden = true },
+                            onCancel = { PkgInstallService.cancel(this@MainActivity) },
+                            onClose = { PkgInstallService.acknowledge() },
+                        )
                         report != null -> CrashDialog(
                             report = report,
                             onSaveLog = ::saveLog,

@@ -496,4 +496,33 @@
     <string name="saves_import_other_game">This file holds saved data of another game (%1$s).</string>
     <string name="external_game_running">A game is running. Close it first.</string>
     <string name="external_game_unknown">This game is not in the CapyPS5 library</string>
+    <!-- Game packages (PKG) -->
+    <string name="pkg_channel">Package installs</string>
+    <string name="pkg_installing">Installing package</string>
+    <string name="pkg_preparing">Reading the package…</string>
+    <string name="pkg_progress">%1$s of %2$s · %3$d%%</string>
+    <string name="pkg_background_note">You can keep using the app: the install goes on in the background.</string>
+    <string name="pkg_hide">Hide</string>
+    <string name="pkg_cancel">Cancel</string>
+    <string name="pkg_done_title">Package installed</string>
+    <string name="pkg_done_game">%1$s is now in your library.</string>
+    <string name="pkg_done_patch">The update for %1$s was applied over the game.</string>
+    <string name="pkg_failed_title">Could not install the package</string>
+    <string name="pkg_cancelled_title">Install cancelled</string>
+    <string name="pkg_err_not_pkg">This file is not a PS4 or PS5 package.</string>
+    <string name="pkg_err_ps5">PS5 packages cannot be installed yet.</string>
+    <string name="pkg_err_needs_key">This package is not fake-signed and there is no key for it (%1$s). Add the key from your own console in Settings → Folders → Import package keys.</string>
+    <string name="pkg_err_addon">Add-on content (DLC) is not supported yet.</string>
+    <string name="pkg_err_delta">This is a delta update, which only patches the files it changes. Use a full update package.</string>
+    <string name="pkg_err_installed">This game is already installed in %1$s. Delete that folder to install it again.</string>
+    <string name="pkg_err_space">Not enough free space: %1$s more are needed.</string>
+    <string name="pkg_err_cancelled">Nothing was left behind.</string>
+    <string name="pkg_err_corrupt">The package is damaged or uses a layout CapyPS5 cannot read yet (%1$s).</string>
+    <string name="pkg_err_other">Something went wrong: %1$s</string>
+    <string name="pkg_install">Install package (PKG)</string>
+    <string name="pkg_install_desc">Unpacks a game or update package into your main library folder</string>
+    <string name="pkg_keys_import">Import package keys</string>
+    <string name="pkg_keys_import_desc">Text file with one content or title ID and its EKPFS per line, from your own console. Stored: %1$d</string>
+    <string name="pkg_keys_imported">Keys imported: %1$d</string>
+    <string name="pkg_keys_none">No keys found in that file</string>
 </resources>
