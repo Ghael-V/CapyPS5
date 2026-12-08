@@ -66,6 +66,15 @@ void GuestProcessExit(const char* api, int code) {
 #if defined(__ANDROID__)
 	__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", message.c_str());
 #endif
+	// Who asked to close: the guest callers, logged only (the report keeps the one line).
+	Cpu::GuestRegisters regs {};
+	if (Cpu::GetCurrentGuestRegisters(&regs)) {
+		const auto callers = Loader::DescribeGuestCallers(regs.rbp, regs.rsp);
+		std::printf("guest %s callers %s\n", api, callers.c_str());
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "guest %s callers %s", api, callers.c_str());
+#endif
+	}
 	std::fflush(nullptr);
 	std::_Exit(code);
 }

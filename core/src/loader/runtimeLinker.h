@@ -225,6 +225,10 @@ bool TestMainEntryUsesGuestStack();
 bool TestModuleRelocationUsesWritableHostMapping();
 #endif
 
+// Guest code addresses behind the current call, as "module+0xoffset" entries: the frame-pointer
+// chain from rbp, then code pointers found on the stack from rsp. For diagnostics.
+std::string DescribeGuestCallers(uint64_t rbp, uint64_t rsp);
+
 } // namespace Loader
 
 #endif /* EMULATOR_INCLUDE_EMULATOR_LOADER_RUNTIMELINKER_H_ */

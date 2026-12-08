@@ -2627,4 +2627,33 @@ void* RuntimeLinker::ApplicationHeapMalloc(uint64_t size) {
 	return m_application_heap_malloc(size);
 }
 
+std::string DescribeGuestCallers(uint64_t rbp, uint64_t rsp) {
+	auto*       linker   = Common::Singleton<RuntimeLinker>::Instance();
+	const auto  describe = [linker](uint64_t address) {
+		const auto* program = address > 0x100000 ? linker->FindProgramByAddr(address) : nullptr;
+		return program == nullptr ? std::string()
+		                          : program->file_name.filename().string() +
+		                                fmt::format("+0x{:x}", address - program->base_vaddr);
+	};
+	std::string text = "frames:";
+	void*       frames[24];
+	const int   depth = WalkGuestStack(rbp, rsp, frames, 24);
+	for (int i = 0; i < depth; i++) {
+		text += " " + describe(reinterpret_cast<uint64_t>(frames[i]));
+	}
+	text += " | stack:";
+	int found = 0;
+	for (uint64_t offset = 0; offset < 2048 * sizeof(uint64_t) && found < 24; offset += sizeof(uint64_t)) {
+		if (!IsReadableRange(rsp + offset, sizeof(uint64_t))) {
+			break;
+		}
+		const auto entry = describe(*reinterpret_cast<const uint64_t*>(rsp + offset));
+		if (!entry.empty()) {
+			text += " " + entry;
+			found++;
+		}
+	}
+	return text;
+}
+
 } // namespace Loader
