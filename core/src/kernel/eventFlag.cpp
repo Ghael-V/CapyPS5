@@ -15,7 +15,10 @@
 #include "libs/libs.h"
 
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <thread>
+#include <unordered_map>
 
 namespace Libs::LibKernel::EventFlag {
 
@@ -31,13 +34,14 @@ public:
 
 	KernelEventFlagPrivate(const std::string& name, bool single, bool /*fifo*/, uint64_t bits)
 	    : m_name(name), m_single_thread(single), m_bits(bits) {}
-	virtual ~KernelEventFlagPrivate();
+	virtual ~KernelEventFlagPrivate() = default;
 
 	KYTY_CLASS_NO_COPY(KernelEventFlagPrivate);
 
-	void   Set(uint64_t bits);
-	void   Clear(uint64_t bits);
-	void   Cancel(uint64_t bits, int* num_waiting_threads);
+	void   MarkDeleted();
+	bool   Set(uint64_t bits);
+	bool   Clear(uint64_t bits);
+	bool   Cancel(uint64_t bits, int* num_waiting_threads);
 	Result Wait(uint64_t bits, WaitMode wait_mode, ClearMode clear_mode, uint64_t* result,
 	            uint32_t* ptr_micros);
 
@@ -50,6 +54,8 @@ public:
 
 private:
 	enum class Status { Set, Canceled, Deleted };
+
+	bool WaitUntilUsable();
 
 	Common::Mutex   m_mutex;
 	Common::CondVar m_cond_var;
@@ -138,13 +144,24 @@ void OnEventFlagPoll(const KernelEventFlagPrivate* flag, bool success) {
 
 } // namespace
 
-KernelEventFlagPrivate::~KernelEventFlagPrivate() {
-	Common::LockGuard lock(m_mutex);
-
-	while (m_status != Status::Set) {
+// Called with m_mutex held: lets a running cancel finish, then says whether the flag is still alive.
+bool KernelEventFlagPrivate::WaitUntilUsable() {
+	while (m_status == Status::Canceled) {
 		m_mutex.Unlock();
 		Common::Thread::SleepMicro(10);
 		m_mutex.Lock();
+	}
+
+	return m_status != Status::Deleted;
+}
+
+// Wakes the waiters with the deleted result and returns once they have left. The object itself
+// lives on while a call that looked it up still holds it.
+void KernelEventFlagPrivate::MarkDeleted() {
+	Common::LockGuard lock(m_mutex);
+
+	if (!WaitUntilUsable()) {
+		return;
 	}
 
 	m_status = Status::Deleted;
@@ -179,6 +196,13 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 			*ptr_micros = (elapsed >= micros ? 0 : micros - elapsed);
 		}
 	};
+
+	if (m_status == Status::Deleted) {
+		if (result != nullptr) {
+			*result = m_bits;
+		}
+		return Result::Deleted;
+	}
 
 	if (m_single_thread && m_waiting_threads > 0) {
 		return Result::AlreadyWaiting;
@@ -237,45 +261,37 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 	return Result::Ok;
 }
 
-void KernelEventFlagPrivate::Set(uint64_t bits) {
+bool KernelEventFlagPrivate::Set(uint64_t bits) {
 	Common::LockGuard lock(m_mutex);
 
-	EXIT_NOT_IMPLEMENTED(m_status == Status::Deleted);
-
-	while (m_status != Status::Set) {
-		m_mutex.Unlock();
-		Common::Thread::SleepMicro(10);
-		m_mutex.Lock();
+	if (!WaitUntilUsable()) {
+		return false;
 	}
 
 	m_bits |= bits;
 
 	m_cond_var.SignalAll();
+
+	return true;
 }
 
-void KernelEventFlagPrivate::Clear(uint64_t bits) {
+bool KernelEventFlagPrivate::Clear(uint64_t bits) {
 	Common::LockGuard lock(m_mutex);
 
-	EXIT_NOT_IMPLEMENTED(m_status == Status::Deleted);
-
-	while (m_status != Status::Set) {
-		m_mutex.Unlock();
-		Common::Thread::SleepMicro(10);
-		m_mutex.Lock();
+	if (!WaitUntilUsable()) {
+		return false;
 	}
 
 	m_bits &= bits;
+
+	return true;
 }
 
-void KernelEventFlagPrivate::Cancel(uint64_t bits, int* num_waiting_threads) {
+bool KernelEventFlagPrivate::Cancel(uint64_t bits, int* num_waiting_threads) {
 	Common::LockGuard lock(m_mutex);
 
-	EXIT_NOT_IMPLEMENTED(m_status == Status::Deleted);
-
-	while (m_status != Status::Set) {
-		m_mutex.Unlock();
-		Common::Thread::SleepMicro(10);
-		m_mutex.Lock();
+	if (!WaitUntilUsable()) {
+		return false;
 	}
 
 	if (num_waiting_threads != nullptr) {
@@ -294,6 +310,22 @@ void KernelEventFlagPrivate::Cancel(uint64_t bits, int* num_waiting_threads) {
 	}
 
 	m_status = Status::Set;
+
+	return true;
+}
+
+// The handle the guest gets is a number from this table, never reused, so a call on a deleted
+// event flag finds nothing and returns ESRCH instead of touching freed memory. Every call holds a
+// reference while it runs, so a delete on another thread cannot free the object under it.
+static Common::Mutex                                                         g_live_flags_mutex;
+static std::unordered_map<uintptr_t, std::shared_ptr<KernelEventFlagPrivate>> g_live_flags;
+static uintptr_t                                                             g_last_flag_handle = 0;
+
+static std::shared_ptr<KernelEventFlagPrivate> FindEventFlag(KernelEventFlag handle) {
+	Common::LockGuard lock(g_live_flags_mutex);
+
+	const auto it = g_live_flags.find(reinterpret_cast<uintptr_t>(handle));
+	return (it == g_live_flags.end() ? nullptr : it->second);
 }
 
 int KYTY_SYSV_ABI KernelCreateEventFlag(KernelEventFlag* ef, const char* name, uint32_t attr,
@@ -325,29 +357,48 @@ int KYTY_SYSV_ABI KernelCreateEventFlag(KernelEventFlag* ef, const char* name, u
 		default: return KERNEL_ERROR_EINVAL;
 	}
 
-	*ef = new KernelEventFlagPrivate(std::string(name), single, fifo, init_pattern);
+	auto created =
+	    std::make_shared<KernelEventFlagPrivate>(std::string(name), single, fifo, init_pattern);
+
+	uintptr_t handle = 0;
+	{
+		Common::LockGuard lock(g_live_flags_mutex);
+		handle = ++g_last_flag_handle;
+		g_live_flags.emplace(handle, std::move(created));
+	}
+
+	*ef = reinterpret_cast<KernelEventFlag>(handle);
 
 	LOGF("\tEventFlag create: %s\n", name);
 
 	return OK;
 }
 
-int KYTY_SYSV_ABI KernelDeleteEventFlag(KernelEventFlag ef) {
+int KYTY_SYSV_ABI KernelDeleteEventFlag(KernelEventFlag handle) {
 	PRINT_NAME();
 
-	if (ef == nullptr) {
-		return KERNEL_ERROR_ESRCH;
+	std::shared_ptr<KernelEventFlagPrivate> ef;
+	{
+		Common::LockGuard lock(g_live_flags_mutex);
+
+		const auto it = g_live_flags.find(reinterpret_cast<uintptr_t>(handle));
+		if (it == g_live_flags.end()) {
+			return KERNEL_ERROR_ESRCH;
+		}
+		ef = std::move(it->second);
+		g_live_flags.erase(it);
 	}
 
-	delete ef;
+	ef->MarkDeleted();
 
 	return OK;
 }
 
-int KYTY_SYSV_ABI KernelWaitEventFlag(KernelEventFlag ef, uint64_t bit_pattern, uint32_t wait_mode,
+int KYTY_SYSV_ABI KernelWaitEventFlag(KernelEventFlag handle, uint64_t bit_pattern, uint32_t wait_mode,
                                       uint64_t* result_pat, KernelUseconds* timeout) {
 	PRINT_NAME();
 
+	const auto ef = FindEventFlag(handle);
 	if (ef == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -360,7 +411,7 @@ int KYTY_SYSV_ABI KernelWaitEventFlag(KernelEventFlag ef, uint64_t bit_pattern, 
 	const bool poll   = timeout != nullptr && *timeout == 0;
 	auto       result = ef->Wait(bit_pattern, mode.wait, mode.clear, result_pat, timeout);
 	if (poll) {
-		OnEventFlagPoll(ef, result == KernelEventFlagPrivate::Result::Ok);
+		OnEventFlagPoll(ef.get(), result == KernelEventFlagPrivate::Result::Ok);
 	}
 
 	int ret = OK;
@@ -376,10 +427,11 @@ int KYTY_SYSV_ABI KernelWaitEventFlag(KernelEventFlag ef, uint64_t bit_pattern, 
 	return ret;
 }
 
-int KYTY_SYSV_ABI KernelPollEventFlag(KernelEventFlag ef, uint64_t bit_pattern, uint32_t wait_mode,
+int KYTY_SYSV_ABI KernelPollEventFlag(KernelEventFlag handle, uint64_t bit_pattern, uint32_t wait_mode,
                                       uint64_t* result_pat) {
 	PRINT_NAME();
 
+	const auto ef = FindEventFlag(handle);
 	if (ef == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -390,7 +442,7 @@ int KYTY_SYSV_ABI KernelPollEventFlag(KernelEventFlag ef, uint64_t bit_pattern, 
 
 	const auto mode   = DecodeEventFlagWaitMode(wait_mode);
 	auto       result = ef->Poll(bit_pattern, mode.wait, mode.clear, result_pat);
-	OnEventFlagPoll(ef, result == KernelEventFlagPrivate::Result::Ok);
+	OnEventFlagPoll(ef.get(), result == KernelEventFlagPrivate::Result::Ok);
 
 	int ret = OK;
 
@@ -405,39 +457,48 @@ int KYTY_SYSV_ABI KernelPollEventFlag(KernelEventFlag ef, uint64_t bit_pattern, 
 	return ret;
 }
 
-int KYTY_SYSV_ABI KernelSetEventFlag(KernelEventFlag ef, uint64_t bit_pattern) {
+int KYTY_SYSV_ABI KernelSetEventFlag(KernelEventFlag handle, uint64_t bit_pattern) {
 	PRINT_NAME();
 
+	const auto ef = FindEventFlag(handle);
 	if (ef == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
-	ef->Set(bit_pattern);
+	if (!ef->Set(bit_pattern)) {
+		return KERNEL_ERROR_ESRCH;
+	}
 
 	return OK;
 }
 
-int KYTY_SYSV_ABI KernelClearEventFlag(KernelEventFlag ef, uint64_t bit_pattern) {
+int KYTY_SYSV_ABI KernelClearEventFlag(KernelEventFlag handle, uint64_t bit_pattern) {
 	PRINT_NAME();
 
+	const auto ef = FindEventFlag(handle);
 	if (ef == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
-	ef->Clear(bit_pattern);
+	if (!ef->Clear(bit_pattern)) {
+		return KERNEL_ERROR_ESRCH;
+	}
 
 	return OK;
 }
 
-int KYTY_SYSV_ABI KernelCancelEventFlag(KernelEventFlag ef, uint64_t set_pattern,
+int KYTY_SYSV_ABI KernelCancelEventFlag(KernelEventFlag handle, uint64_t set_pattern,
                                         int* num_wait_threads) {
 	PRINT_NAME();
 
+	const auto ef = FindEventFlag(handle);
 	if (ef == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
 
-	ef->Cancel(set_pattern, num_wait_threads);
+	if (!ef->Cancel(set_pattern, num_wait_threads)) {
+		return KERNEL_ERROR_ESRCH;
+	}
 
 	return OK;
 }

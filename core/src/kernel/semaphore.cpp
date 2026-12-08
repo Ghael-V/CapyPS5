@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -42,10 +44,11 @@ public:
 	KernelSemaPrivate(const std::string& name, bool fifo, int init_count, int max_count)
 	    : m_name(name), m_fifo_order(fifo), m_count(init_count), m_init_count(init_count),
 	      m_max_count(max_count) {};
-	virtual ~KernelSemaPrivate();
+	virtual ~KernelSemaPrivate() = default;
 
 	KYTY_CLASS_NO_COPY(KernelSemaPrivate);
 
+	void   MarkDeleted();
 	Result Cancel(int set_count, int* num_waiting_threads);
 	Result Signal(int signal_count);
 	Result Wait(int need_count, uint32_t* ptr_micros);
@@ -84,7 +87,9 @@ private:
 	int                         m_max_count;
 };
 
-KernelSemaPrivate::~KernelSemaPrivate() {
+// Wakes the waiters with the deleted result and returns once they have left. The object itself
+// lives on while a call that looked it up still holds it.
+void KernelSemaPrivate::MarkDeleted() {
 	Common::LockGuard lock(m_mutex);
 
 	while (m_status != Status::Set) {
@@ -281,6 +286,20 @@ KernelSemaPrivate::Result KernelSemaPrivate::Wait(int need_count, uint32_t* ptr_
 	return waiter.result;
 }
 
+// The handle the guest gets is a number from this table, never reused, so a call on a deleted
+// semaphore finds nothing and returns ESRCH instead of touching freed memory. Every call holds a
+// reference while it runs, so a delete on another thread cannot free the object under it.
+static Common::Mutex                                                    g_live_semas_mutex;
+static std::unordered_map<uintptr_t, std::shared_ptr<KernelSemaPrivate>> g_live_semas;
+static uintptr_t                                                        g_last_sema_handle = 0;
+
+static std::shared_ptr<KernelSemaPrivate> FindSema(KernelSema handle) {
+	Common::LockGuard lock(g_live_semas_mutex);
+
+	const auto it = g_live_semas.find(reinterpret_cast<uintptr_t>(handle));
+	return (it == g_live_semas.end() ? nullptr : it->second);
+}
+
 int KYTY_SYSV_ABI KernelCreateSema(KernelSema* sem, const char* name, uint32_t attr, int init,
                                    int max, void* opt) {
 	PRINT_NAME();
@@ -299,24 +318,42 @@ int KYTY_SYSV_ABI KernelCreateSema(KernelSema* sem, const char* name, uint32_t a
 		default: fifo = false; break;
 	}
 
-	*sem = new KernelSemaPrivate(std::string(name), fifo, init, max);
+	auto created = std::make_shared<KernelSemaPrivate>(std::string(name), fifo, init, max);
 
-	return OK;
-}
-
-int KYTY_SYSV_ABI KernelDeleteSema(KernelSema sem) {
-	PRINT_NAME();
-
-	if (sem == nullptr) {
-		return KERNEL_ERROR_ESRCH;
+	uintptr_t handle = 0;
+	{
+		Common::LockGuard lock(g_live_semas_mutex);
+		handle = ++g_last_sema_handle;
+		g_live_semas.emplace(handle, std::move(created));
 	}
 
-	delete sem;
+	*sem = reinterpret_cast<KernelSema>(handle);
 
 	return OK;
 }
 
-int KYTY_SYSV_ABI KernelWaitSema(KernelSema sem, int need, KernelUseconds* time) {
+int KYTY_SYSV_ABI KernelDeleteSema(KernelSema handle) {
+	PRINT_NAME();
+
+	std::shared_ptr<KernelSemaPrivate> sem;
+	{
+		Common::LockGuard lock(g_live_semas_mutex);
+
+		const auto it = g_live_semas.find(reinterpret_cast<uintptr_t>(handle));
+		if (it == g_live_semas.end()) {
+			return KERNEL_ERROR_ESRCH;
+		}
+		sem = std::move(it->second);
+		g_live_semas.erase(it);
+	}
+
+	sem->MarkDeleted();
+
+	return OK;
+}
+
+int KYTY_SYSV_ABI KernelWaitSema(KernelSema handle, int need, KernelUseconds* time) {
+	const auto sem = FindSema(handle);
 	if (sem == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -336,9 +373,10 @@ int KYTY_SYSV_ABI KernelWaitSema(KernelSema sem, int need, KernelUseconds* time)
 	return ret;
 }
 
-int KYTY_SYSV_ABI KernelPollSema(KernelSema sem, int need) {
+int KYTY_SYSV_ABI KernelPollSema(KernelSema handle, int need) {
 	PRINT_NAME();
 
+	const auto sem = FindSema(handle);
 	if (sem == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -358,7 +396,8 @@ int KYTY_SYSV_ABI KernelPollSema(KernelSema sem, int need) {
 	return ret;
 }
 
-int KYTY_SYSV_ABI KernelSignalSema(KernelSema sem, int count) {
+int KYTY_SYSV_ABI KernelSignalSema(KernelSema handle, int count) {
+	const auto sem = FindSema(handle);
 	if (sem == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
@@ -378,9 +417,10 @@ int KYTY_SYSV_ABI KernelSignalSema(KernelSema sem, int count) {
 	return ret;
 }
 
-int KYTY_SYSV_ABI KernelCancelSema(KernelSema sem, int count, int* threads) {
+int KYTY_SYSV_ABI KernelCancelSema(KernelSema handle, int count, int* threads) {
 	PRINT_NAME();
 
+	const auto sem = FindSema(handle);
 	if (sem == nullptr) {
 		return KERNEL_ERROR_ESRCH;
 	}
