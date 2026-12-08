@@ -121,6 +121,7 @@ class MainActivity : CapyActivity() {
         }
 
         // `adb shell am start ... --es install_pkg <path>` installs a package file into the main library folder.
+        // With the launcher already open add `--activity-single-top`, or the intent only brings it forward.
         intent?.let(::installPkgExtra)
 
         setContent {
