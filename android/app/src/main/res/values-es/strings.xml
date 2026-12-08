@@ -346,14 +346,10 @@
     <string name="trophies_open">Ver trofeos</string>
     <string name="whats_new_title">Lo nuevo en la v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Arreglos de fallos reportados: los juegos de Unreal Engine con reservas de memoria muy grandes vuelven a arrancar, y si la GPU deja de responder el juego se cierra al momento con un aviso en vez de quedarse congelado.</item>
-        <item>GPU más rápida y estable: los comandos siguen ejecutándose mientras un fotograma espera a la pantalla, las liberaciones de memoria se agrupan y las subidas grandes pasan por un búfer compartido.</item>
-        <item>Menos texturas viejas o ausentes: se refrescan cuando el juego reescribe sus bordes, los borrados de profundidad pendientes se aplican antes de leerlas y las texturas 1D ya no cierran el juego.</item>
-        <item>Los compute shaders que llaman a funciones auxiliares ya no cierran el emulador; enlazarlas es un interruptor experimental.</item>
-        <item>Los juegos que se cerraban al arrancar por dos instrucciones de espera exclusivas de CPU AMD ya no lo hacen, y los arreglos de alineación de memoria solo se aplican al código emulado.</item>
-        <item>Audio MP3 en vídeos y voces, más arreglos del audio NGS2 y nuevas funciones del sistema que necesitaban varios juegos.</item>
-        <item>Juegos de PS4: memoria como en una PS4 base, los shaders internos del driver, más instrucciones de GPU de PS4, el decodificador de audio de PS4 y otras funciones del sistema, y mapas de normales UBNORM.</item>
-        <item>La configuración recomendada conoce los nuevos interruptores expertos. Unas 60 correcciones de KytyPS5, shadPS4 y FEX.</item>
+        <item>Instala juegos y actualizaciones desde paquetes (PKG): paquetes de PS4 y PS5 con firma fake, y paquetes retail de PS4 con las claves de tu propia consola. Se instala en segundo plano con progreso, y una actualización se aplica sobre su juego.</item>
+        <item>Desinstala un juego desde sus opciones: su carpeta se borra tras confirmar, y las partidas, los trofeos y los ajustes se conservan.</item>
+        <item>Los juegos de PS4 que crean sus propios semáforos (como novelas visuales hechas con Python) ya no se cierran tras arrancar.</item>
+        <item>Las texturas de PS4 cuyos tamaños menores dibuja el propio juego ya no salen con basura, lo que arregla los menús y personajes de algunos juegos 2D.</item>
     </string-array>
     <string name="option_language">Idioma de la consola</string>
     <string name="option_language_desc">El idioma que el juego cree que usa la consola. Si el juego no lo incluye, usará el suyo por defecto.</string>
@@ -489,7 +485,7 @@
     <string name="pkg_err_needs_key">Este paquete no tiene firma fake y no hay clave para él (%1$s). Añade la clave de tu propia consola en Ajustes → Carpetas → Importar claves de paquetes.</string>
     <string name="pkg_err_addon">El contenido adicional (DLC) todavía no es compatible.</string>
     <string name="pkg_err_delta">Es una actualización delta, que solo parchea los archivos que cambian. Usa un paquete de actualización completo.</string>
-    <string name="pkg_err_installed">Este juego ya está instalado en %1$s. Borra esa carpeta para instalarlo de nuevo.</string>
+    <string name="pkg_err_installed">Este juego ya está instalado en %1$s. Desinstálalo desde sus opciones para instalarlo de nuevo.</string>
     <string name="pkg_err_space">No hay espacio suficiente: faltan %1$s.</string>
     <string name="pkg_err_cancelled">No ha quedado nada a medias.</string>
     <string name="pkg_err_corrupt">El paquete está dañado o usa un formato que CapyPS5 aún no lee (%1$s).</string>

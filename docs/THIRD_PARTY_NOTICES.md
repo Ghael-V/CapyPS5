@@ -32,5 +32,12 @@ are in each component's folder under `core/3rdparty/`.
 | winpthread (mingw-w64) | MIT |
 | AndroidX, Jetpack Compose, Kotlin | Apache-2.0 |
 
-CapyPS5 does not include any software, firmware or keys from Sony Interactive Entertainment.
-Games must be dumped by their owners from their own consoles.
+CapyPS5 does not include any software or firmware from Sony Interactive Entertainment. Games must
+be dumped by their owners from their own consoles.
+
+Package installation: the PS4 package reader (`android/.../pkg/`) is a port of shadPS4's former PKG
+reader (`GPL-2.0-or-later`, removed from shadPS4 in be22674f8c) and carries the two RSA keysets that
+reader used to open fake-signed packages (fPKG). No keys for retail packages are included; users can
+import keys from their own consoles. The PS5 package reader (`core/src/common/pkg/`) derives from a
+contribution to KytyPS5 (pull request #2645, `GPL-2.0-only`) and reads fake-signed (debug) PS5
+packages only, which use no keys.

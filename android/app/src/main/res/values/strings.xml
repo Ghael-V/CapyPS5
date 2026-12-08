@@ -351,14 +351,10 @@
     <string name="trophies_open">See trophies</string>
     <string name="whats_new_title">What\'s new in v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Fixes for crashes you reported: Unreal Engine games with very large memory reservations start again, and a GPU that stops responding now closes the game at once with a message instead of freezing it.</item>
-        <item>Faster and steadier GPU: commands keep running while a frame waits for the screen, memory releases are batched, and large uploads stream through a shared buffer.</item>
-        <item>Fewer stale or missing textures: images are refreshed when a game rewrites their edges, pending depth clears are applied before reads, and 1D textures no longer crash.</item>
-        <item>Compute shaders that call helper functions no longer close the emulator; linking them is an experimental switch.</item>
-        <item>Games that closed at start on two AMD-only CPU wait instructions no longer do, and memory alignment fixes now only apply to emulated code.</item>
-        <item>MP3 audio in movies and voices, more NGS2 audio fixes, and new system functions several games needed.</item>
-        <item>PS4 games: memory sized like a base PS4, the driver\'s built-in shaders, more PS4 GPU instructions, the PS4 audio decoder and other system calls, and UBNORM normal maps.</item>
-        <item>Recommended settings know the new expert switches. About 60 fixes from KytyPS5, shadPS4 and FEX.</item>
+        <item>Install games and updates from packages (PKG): fake-signed PS4 and PS5 packages, and PS4 retail packages with keys from your own console. It runs in the background with progress, and an update is applied over its game.</item>
+        <item>Uninstall a game from its options: its folder is deleted after you confirm, and saves, trophies and settings are kept.</item>
+        <item>PS4 games that create their own semaphores (such as Python-based visual novels) no longer close after starting.</item>
+        <item>PS4 textures whose smaller sizes are drawn by the game itself no longer show garbage, which fixes the menus and characters of some 2D games.</item>
     </string-array>
     <string name="option_language">Console language</string>
     <string name="option_language_desc">The language games are told the console uses. Games without it fall back to their own default.</string>
@@ -525,7 +521,7 @@
     <string name="pkg_err_needs_key">This package is not fake-signed and there is no key for it (%1$s). Add the key from your own console in Settings → Folders → Import package keys.</string>
     <string name="pkg_err_addon">Add-on content (DLC) is not supported yet.</string>
     <string name="pkg_err_delta">This is a delta update, which only patches the files it changes. Use a full update package.</string>
-    <string name="pkg_err_installed">This game is already installed in %1$s. Delete that folder to install it again.</string>
+    <string name="pkg_err_installed">This game is already installed in %1$s. Uninstall it from its options to install it again.</string>
     <string name="pkg_err_space">Not enough free space: %1$s more are needed.</string>
     <string name="pkg_err_cancelled">Nothing was left behind.</string>
     <string name="pkg_err_corrupt">The package is damaged or uses a layout CapyPS5 cannot read yet (%1$s).</string>

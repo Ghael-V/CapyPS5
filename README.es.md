@@ -10,7 +10,7 @@ juegos de PS4 mediante retrocompatibilidad, como hace una PS5.
 **Recomendado:** consigue CapyPS5 con [Bramble](https://bramble-hub.org/es/), el frontend que reúne CapyPS5,
 Lemon, Iron Lemon, Kiwi360 y cualquier otro emulador en una sola biblioteca, y los instala y actualiza por ti.
 
-> **Beta (v0.2.0).** Muchos juegos funcionan, pero muchos aún no van a velocidad completa, y la
+> **Beta (v0.3.0).** Muchos juegos funcionan, pero muchos aún no van a velocidad completa, y la
 > retrocompatibilidad con PS4 es experimental. Reporta los fallos. La app avisa cuando hay una versión nueva.
 
 Código fuente: <https://git.capyps5.org/CapyPS5/CapyPS5> (mirror:
@@ -26,16 +26,23 @@ exacto con el que se compiló.
 - 12 GB de RAM o más recomendados.
 - Tus propios volcados de juegos de PS5 o PS4 (carpeta con `eboot.bin` y `sce_sys/`).
 
-**CapyPS5 no incluye juegos, BIOS, firmware ni claves de Sony, y no hace falta ninguno de ellos.**
-Usa solo juegos que hayas volcado tú de tu propia consola. CapyPS5 no está afiliado a Sony
-Interactive Entertainment; PlayStation, PS4 y PS5 son marcas de sus respectivos propietarios.
+**CapyPS5 no incluye juegos, BIOS ni firmware, y no hace falta ninguno de ellos.** Usa solo juegos
+que hayas volcado tú de tu propia consola. Para instalar paquetes de PS4 lleva las claves que abren
+los paquetes con firma fake (fPKG), las mismas que incluyen desde hace años las herramientas de PS4
+de código abierto (tomadas del antiguo lector de PKG de shadPS4); los paquetes de PS5 con firma fake
+no necesitan claves. No tiene claves para paquetes retail: esos solo se instalan con las claves de
+tu propia consola, que importas tú. CapyPS5 no está afiliado a Sony Interactive Entertainment;
+PlayStation, PS4 y PS5 son marcas de sus respectivos propietarios.
 
 ## Uso
 
 1. Instala la APK y concede el permiso de acceso a todos los archivos (la app lo pide al abrirse).
 2. Copia cada juego como una carpeta dentro de `CapyPS5/` en el almacenamiento interno, o añade
-   tus carpetas en **Ajustes → Carpetas de juegos**.
-3. Elige un juego y pulsa **Jugar**. Con **Ⓨ** o **⋯** cambias las opciones de ese juego.
+   tus carpetas en **Ajustes → Carpetas de juegos**. Un paquete de juego o de actualización (`.pkg`)
+   se instala desde **Ajustes → Carpetas de juegos → Instalar paquete (PKG)** o con el botón **+**;
+   las actualizaciones se aplican sobre el juego.
+3. Elige un juego y pulsa **Jugar**. Con **Ⓨ** o **⋯** cambias las opciones de ese juego, y
+   **Desinstalar juego** borra su carpeta (las partidas y los ajustes se conservan).
 4. En partida, desliza desde el borde izquierdo, pulsa el botón de atrás, el botón central del mando
    o Select + Start para abrir el menú.
 

@@ -10,7 +10,7 @@ PS4 games through backward compatibility, the way a PS5 does.
 **Recommended:** get CapyPS5 through [Bramble](https://bramble-hub.org), the frontend that puts CapyPS5,
 Lemon, Iron Lemon, Kiwi360 and any other emulator in one library, and installs and updates them for you.
 
-> **Beta (v0.2.0).** Many games work, but many don't run at full speed yet, and PS4 backward
+> **Beta (v0.3.0).** Many games work, but many don't run at full speed yet, and PS4 backward
 > compatibility is experimental. Please report problems. The app tells you when a new version is out.
 
 Source code: <https://git.capyps5.org/CapyPS5/CapyPS5> (mirror: <https://github.com/Ghael-V/CapyPS5>).
@@ -25,16 +25,21 @@ Every release has a tag (`v0.0.1`, …) with the exact code it was built from.
 - 12 GB of RAM or more recommended.
 - Your own PS5 or PS4 game dumps (a folder with `eboot.bin` and `sce_sys/`).
 
-**CapyPS5 includes no games, BIOS, firmware or Sony keys, and needs none of them.** Only use games
-you dumped from your own console. CapyPS5 is not affiliated with Sony Interactive Entertainment;
-PlayStation, PS4 and PS5 are trademarks of their respective owners.
+**CapyPS5 includes no games, BIOS or firmware, and needs none of them.** Only use games you dumped
+from your own console. To install PS4 packages it carries the keys that open fake-signed packages
+(fPKG), the same ones open-source PS4 tools have shipped for years (taken from shadPS4's former PKG
+reader); fake-signed PS5 packages need no keys. It has no keys for retail packages: those only
+install with keys from your own console, which you import yourself. CapyPS5 is not affiliated with
+Sony Interactive Entertainment; PlayStation, PS4 and PS5 are trademarks of their respective owners.
 
 ## Usage
 
 1. Install the APK and grant all-files access (the app asks for it on first start).
 2. Copy each game as a folder into `CapyPS5/` on internal storage, or add your folders in
-   **Settings → Game folders**.
-3. Pick a game and press **Play**. **Ⓨ** or **⋯** opens that game's own options.
+   **Settings → Game folders**. A game or update package (`.pkg`) installs from **Settings → Game
+   folders → Install package (PKG)** or the **+** button; updates are applied over the game.
+3. Pick a game and press **Play**. **Ⓨ** or **⋯** opens that game's own options, where
+   **Uninstall game** deletes its folder (saves and settings are kept).
 4. In game, swipe from the left edge, press the back button, the controller's home button or
    Select + Start to open the menu.
 
