@@ -38,6 +38,8 @@ Sony Interactive Entertainment; PlayStation, PS4 and PS5 are trademarks of their
 2. Copy each game as a folder into `CapyPS5/` on internal storage, or add your folders in
    **Settings → Game folders**. A game or update package (`.pkg`) installs from **Settings → Game
    folders → Install package (PKG)** or the **+** button; updates are applied over the game.
+   PS5 packages are experimental: most real ones still fail to decompress, so extract them with
+   another tool for now.
 3. Pick a game and press **Play**. **Ⓨ** or **⋯** opens that game's own options, where
    **Uninstall game** deletes its folder (saves and settings are kept).
 4. In game, swipe from the left edge, press the back button, the controller's home button or

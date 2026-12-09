@@ -40,7 +40,8 @@ PlayStation, PS4 y PS5 son marcas de sus respectivos propietarios.
 2. Copia cada juego como una carpeta dentro de `CapyPS5/` en el almacenamiento interno, o añade
    tus carpetas en **Ajustes → Carpetas de juegos**. Un paquete de juego o de actualización (`.pkg`)
    se instala desde **Ajustes → Carpetas de juegos → Instalar paquete (PKG)** o con el botón **+**;
-   las actualizaciones se aplican sobre el juego.
+   las actualizaciones se aplican sobre el juego. Los paquetes de PS5 son experimentales: la mayoría
+   de los reales aún no se descomprimen, así que de momento extráelos con otra herramienta.
 3. Elige un juego y pulsa **Jugar**. Con **Ⓨ** o **⋯** cambias las opciones de ese juego, y
    **Desinstalar juego** borra su carpeta (las partidas y los ajustes se conservan).
 4. En partida, desliza desde el borde izquierdo, pulsa el botón de atrás, el botón central del mando
