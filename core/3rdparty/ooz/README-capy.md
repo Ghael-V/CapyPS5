@@ -36,6 +36,10 @@ app it ships with.
     their values are read from both ends of that substream. Upstream rejected such chunks
     ("excess bytes not supported"). The format follows LibProsperoPKG (`KrakenDecoder.cs`)
     and pkg-to-anyps5 (`src/kraken.rs`), both GPL-3.0.
+  - Huffman arrays with a single symbol (a run of one byte value) count as fully used.
+    Upstream returned `src - src_end` for them, which never equals the array size, so every
+    such array was rejected. PS5 packages use them in highly compressible chunks; both
+    projects above accept them.
 - `ps5_helper.cpp` (new, CapyPS5, GPL-3.0-or-later): the PS5 block framing, the `--serve`
   protocol, and the `--decompress` and `--selftest` modes used to check the build.
 

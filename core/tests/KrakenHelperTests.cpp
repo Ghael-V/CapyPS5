@@ -89,6 +89,14 @@ void Decode(const Block& block, std::vector<uint8_t>& out) {
 	Common::Pkg::KrakenDispatch::DecodeKrakenBlock(block.payload, block.raw, block.evenComp, block.flags, out);
 }
 
+// The helper alone, without the built-in fallback.
+void DecodeWithHelper(const Block& block, std::vector<uint8_t>& out) {
+	out.assign(block.raw, 0);
+	std::string error;
+	Check(Common::Pkg::KrakenHelper::Decode(block.payload, block.evenComp, block.flags, out, &error),
+	      "helper refused a block: " + error);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -109,8 +117,30 @@ int main(int argc, char** argv) {
 	// Every block decodes through the helper and matches the reference.
 	std::vector<uint8_t> out;
 	for (size_t i = 0; i < blocks.size(); ++i) {
-		Decode(blocks[i], out);
+		DecodeWithHelper(blocks[i], out);
 		Check(out == expected[i], std::string("block from ") + argv[2 + 2 * i] + " decodes differently");
+	}
+
+	// One-symbol Huffman arrays (a run of one byte) as bare entropy chunks: a 128 KiB block
+	// and a two-chunk 256 KiB block. Header: type 2, long form, 3 source bytes for 0x20000
+	// output; then old-form sparse code lengths with one symbol, 0x41.
+	{
+		const std::vector<uint8_t> chunk = {0x27, 0xFF, 0xFC, 0x00, 0x03, 0x00, 0x50, 0x40};
+		Block single;
+		single.payload = chunk;
+		single.raw     = 0x20000;
+		DecodeWithHelper(single, out);
+		Check(out == std::vector<uint8_t>(0x20000, 0x41), "one-symbol chunk decodes differently");
+		Block two;
+		two.payload = chunk;
+		two.payload.insert(two.payload.end(), chunk.begin(), chunk.end());
+		two.payload[8 + 6] = 0x60; // second chunk repeats 0x81
+		two.raw      = 0x40000;
+		two.evenComp = 8;
+		DecodeWithHelper(two, out);
+		std::vector<uint8_t> want(0x20000, 0x41);
+		want.resize(0x40000, 0x81);
+		Check(out == want, "two one-symbol chunks decode differently");
 	}
 
 	// A corrupt block is refused with an error, and the next block still decodes.

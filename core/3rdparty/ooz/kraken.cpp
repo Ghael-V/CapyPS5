@@ -1214,8 +1214,11 @@ int Kraken_DecodeBytes_Type12(const byte *src, size_t src_size, byte *output, in
   src = bits.p - ((24 - bits.bitpos) / 8);
 
    if (num_syms == 1) {
+    // CapyPS5: a one-symbol array has no bit streams, so the whole array is used. The
+    // original returned src - src_end (never the array size), which made the caller
+    // reject every such array; newer encoders (PS5 packages) emit them for runs of one byte.
     memset(output, syms[0], output_size);
-    return src - src_end;
+    return (int)src_size;
   }
   
   if (!Huff_MakeLut(code_prefix_org, code_prefix, &huff_lut, syms))
