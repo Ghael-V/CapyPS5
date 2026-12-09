@@ -371,9 +371,7 @@
     <string name="trophies_open">See trophies</string>
     <string name="whats_new_title">What\'s new in v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Choose the folder packages are installed to: Settings → Game folders → Install folder. Any folder can be picked.</item>
-        <item>Move an installed game to another library folder from its options. It runs in the background and nothing is deleted until the copy is complete.</item>
-        <item>PS5 packages (experimental): a new decompressor handles the Kraken blocks that made most packages fail before. It has not been tried with many real packages yet.</item>
+        <item>PS5 packages: fixed a decompression error that stopped many packages from installing ("LZ chunk did not decode"). PS5 packages are still experimental.</item>
     </string-array>
     <string name="option_language">Console language</string>
     <string name="option_language_desc">The language games are told the console uses. Games without it fall back to their own default.</string>
