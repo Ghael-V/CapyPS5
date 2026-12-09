@@ -108,6 +108,7 @@ fun SettingsScreen(
     settings: Settings,
     versionText: String,
     onAddFolder: () -> Unit,
+    onPickInstallFolder: () -> Unit,
     onInstallPkg: () -> Unit,
     onImportDriver: () -> Unit,
     driverMessage: String?,
@@ -269,18 +270,18 @@ fun SettingsScreen(
                         context.getString(R.string.folder_add), context.getString(R.string.folder_add_desc),
                         onConfirm = onAddFolder,
                     ),
-                    if (settings.libraryPaths.size > 1) {
-                        // Packages install into one of the library folders; ◀ ▶ picks which.
-                        SettingItem(
-                            context.getString(R.string.install_folder), context.getString(R.string.install_folder_desc),
-                            settings.installPath,
-                            onStep = { delta ->
-                                val paths = settings.libraryPaths
-                                val next = (paths.indexOf(settings.installPath) + delta).mod(paths.size)
-                                settings.updateInstallPath(paths[next])
-                            },
-                        )
-                    } else null,
+                    // Where packages install: any folder through the picker (it joins the library so the
+                    // installed games show up), or ◀ ▶ through the library folders.
+                    SettingItem(
+                        context.getString(R.string.install_folder), context.getString(R.string.install_folder_desc),
+                        settings.installPath,
+                        onStep = if (settings.libraryPaths.size > 1) ({ delta ->
+                            val paths = settings.libraryPaths
+                            val next = (paths.indexOf(settings.installPath) + delta).mod(paths.size)
+                            settings.updateInstallPath(paths[next])
+                        }) else null,
+                        onConfirm = onPickInstallFolder,
+                    ),
                     SettingItem(
                         context.getString(R.string.pkg_install), context.getString(R.string.pkg_install_desc),
                         onConfirm = onInstallPkg,

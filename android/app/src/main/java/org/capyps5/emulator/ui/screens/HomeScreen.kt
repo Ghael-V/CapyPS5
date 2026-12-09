@@ -192,6 +192,14 @@ fun HomeScreen(
         }
     }
 
+    // A folder picked as the package install folder joins the library, so its games show up.
+    val installFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let(::treeUriToPath)?.let {
+            onLibraryPicked(it)
+            settings.updateInstallPath(it)
+        }
+    }
+
     OnNavKey(enabled = !showSettings && optionsFor == null && trophiesFor == null && !overlayActive) { key ->
         if (tab == TrophiesTab) {
             val last = ((trophyCollection?.size ?: 0) - 1).coerceAtLeast(0)
@@ -318,6 +326,7 @@ fun HomeScreen(
                 settings = settings,
                 versionText = versionText,
                 onAddFolder = { folderPicker.launch(null) },
+                onPickInstallFolder = { installFolderPicker.launch(null) },
                 onInstallPkg = { showSettings = false; filePicker.launch(arrayOf("*/*")) },
                 onImportDriver = { driverPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 driverMessage = driverMessage,

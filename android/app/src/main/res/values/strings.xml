@@ -283,7 +283,7 @@
     <string name="uninstall_several_games">Not uninstalled: %1$s holds more than one game. Delete it by hand.</string>
     <string name="uninstall_missing">The game folder %1$s no longer exists. Refresh the library.</string>
     <string name="install_folder">Install folder</string>
-    <string name="install_folder_desc">Library folder that packages install into. ◀ ▶ to change</string>
+    <string name="install_folder_desc">Where packages install. Press to choose any folder (it joins the library); ◀ ▶ switches between library folders</string>
     <string name="move_game">Move to another folder</string>
     <string name="move_game_desc">Moves the game to another library folder, such as the SD card</string>
     <string name="move_choose_title">Move %1$s</string>

@@ -281,7 +281,7 @@
     <string name="uninstall_several_games">No se ha desinstalado: %1$s contiene más de un juego. Bórrala a mano.</string>
     <string name="uninstall_missing">La carpeta del juego %1$s ya no existe. Actualiza la biblioteca.</string>
     <string name="install_folder">Carpeta de instalación</string>
-    <string name="install_folder_desc">Carpeta de la biblioteca donde se instalan los paquetes. ◀ ▶ para cambiarla</string>
+    <string name="install_folder_desc">Dónde se instalan los paquetes. Púlsalo para elegir cualquier carpeta (se añade a la biblioteca); ◀ ▶ cambia entre las carpetas de la biblioteca</string>
     <string name="move_game">Mover a otra carpeta</string>
     <string name="move_game_desc">Mueve el juego a otra carpeta de la biblioteca, como la tarjeta SD</string>
     <string name="move_choose_title">Mover %1$s</string>
