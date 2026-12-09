@@ -142,7 +142,7 @@ fun SettingsScreen(
 
     val categories = remember(
         optionsVersion, settings.libraryPaths, message, driverMessage, settings.updateChecks, settings.developerTools,
-        pkgKeysMessage,
+        pkgKeysMessage, settings.installPath,
     ) {
         listOf(
             SettingsCategory(context.getString(R.string.category_graphics), Icons.Outlined.Image) {
@@ -269,6 +269,18 @@ fun SettingsScreen(
                         context.getString(R.string.folder_add), context.getString(R.string.folder_add_desc),
                         onConfirm = onAddFolder,
                     ),
+                    if (settings.libraryPaths.size > 1) {
+                        // Packages install into one of the library folders; ◀ ▶ picks which.
+                        SettingItem(
+                            context.getString(R.string.install_folder), context.getString(R.string.install_folder_desc),
+                            settings.installPath,
+                            onStep = { delta ->
+                                val paths = settings.libraryPaths
+                                val next = (paths.indexOf(settings.installPath) + delta).mod(paths.size)
+                                settings.updateInstallPath(paths[next])
+                            },
+                        )
+                    } else null,
                     SettingItem(
                         context.getString(R.string.pkg_install), context.getString(R.string.pkg_install_desc),
                         onConfirm = onInstallPkg,

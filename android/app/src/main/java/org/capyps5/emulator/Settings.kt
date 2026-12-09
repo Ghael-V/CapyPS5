@@ -278,6 +278,17 @@ class Settings(context: Context) {
     /** Main library folder (first in the list). */
     val libraryPath: String get() = libraryPaths.first()
 
+    private var installPathPref by mutableStateOf(prefs.getString("install_path", null))
+
+    /** Library folder packages install into; the main folder unless another library folder was chosen. */
+    val installPath: String get() = installPathPref?.takeIf { it in libraryPaths } ?: libraryPath
+
+    fun updateInstallPath(value: String) {
+        if (value !in libraryPaths) return
+        installPathPref = value
+        prefs.edit().putString("install_path", value).apply()
+    }
+
     fun addLibraryPath(value: String) {
         if (value in libraryPaths) return
         storeLibraryPaths(libraryPaths + value)

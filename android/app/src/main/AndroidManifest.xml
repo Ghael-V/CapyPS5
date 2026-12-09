@@ -54,6 +54,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".library.GameMoveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Each game runs in its own process, so leaving it frees the emulator completely. -->
         <activity
             android:name=".GameActivity"

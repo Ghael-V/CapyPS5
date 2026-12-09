@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import org.capyps5.emulator.aiconfig.AiConfigStore
 import org.capyps5.emulator.aiconfig.AiRevertedDialog
 import org.capyps5.emulator.model.GameItem
+import org.capyps5.emulator.library.GameMoveService
 import org.capyps5.emulator.pkg.PkgInstallService
 import org.capyps5.emulator.ui.NavKey
 import org.capyps5.emulator.ui.OnNavKey
@@ -54,6 +55,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.capyps5.emulator.ui.components.MoveDialog
 import org.capyps5.emulator.ui.components.PkgDialog
 import org.capyps5.emulator.ui.components.SupportDialog
 import org.capyps5.emulator.ui.components.UpdateDialog
@@ -81,6 +83,7 @@ class MainActivity : CapyActivity() {
     private var resumes by mutableIntStateOf(0)
     // The install progress card was put away; the install goes on and its result still shows.
     private var pkgDialogHidden by mutableStateOf(false)
+    private var moveDialogHidden by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +135,7 @@ class MainActivity : CapyActivity() {
                     games.addAll(scanLibrary())
                 }
                 val pkgState by PkgInstallService.state.collectAsState()
+                val moveState by GameMoveService.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
                     HomeScreen(
                         games = games,
@@ -149,7 +153,7 @@ class MainActivity : CapyActivity() {
                                             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         pkgDialogHidden = false
-                                        PkgInstallService.start(this@MainActivity, uri, settings.libraryPath)
+                                        PkgInstallService.start(this@MainActivity, uri, settings.installPath)
                                         return@launch
                                     }
                                 }
@@ -185,6 +189,7 @@ class MainActivity : CapyActivity() {
                         onOptionsOpened = { openOptionsFor = null },
                         refreshKey = resumes,
                         overlayActive = (pkgState != PkgInstallService.State.Idle && !pkgDialogHidden) ||
+                            (moveState != GameMoveService.State.Idle && !moveDialogHidden) ||
                             lastError != null || aiReverted.isNotEmpty() || showWhatsNew || update != null || showSupport,
                     )
                     // One notice at a time: the crash report, undone recommended settings, what's new,
@@ -199,12 +204,26 @@ class MainActivity : CapyActivity() {
                         }
                         if (pkgState !is PkgInstallService.State.Running) pkgDialogHidden = false
                     }
+                    // A moved game is found again in its new folder.
+                    LaunchedEffect(moveState) {
+                        if (moveState is GameMoveService.State.Done) {
+                            games.clear()
+                            games.addAll(scanLibrary())
+                        }
+                        if (moveState !is GameMoveService.State.Running) moveDialogHidden = false
+                    }
                     when {
                         pkgState != PkgInstallService.State.Idle && !pkgDialogHidden -> PkgDialog(
                             state = pkgState,
                             onHide = { pkgDialogHidden = true },
                             onCancel = { PkgInstallService.cancel(this@MainActivity) },
                             onClose = { PkgInstallService.acknowledge() },
+                        )
+                        moveState != GameMoveService.State.Idle && !moveDialogHidden -> MoveDialog(
+                            state = moveState,
+                            onHide = { moveDialogHidden = true },
+                            onCancel = { GameMoveService.cancel(this@MainActivity) },
+                            onClose = { GameMoveService.acknowledge() },
                         )
                         report != null -> CrashDialog(
                             report = report,
@@ -265,8 +284,8 @@ class MainActivity : CapyActivity() {
 
     private fun installPkgExtra(intent: Intent) {
         val pkg = intent.getStringExtra("install_pkg") ?: return
-        android.util.Log.i("CapyPS5-Pkg", "install_pkg $pkg (exists=${File(pkg).isFile}, root=${settings.libraryPath})")
-        if (File(pkg).isFile) PkgInstallService.start(this, android.net.Uri.fromFile(File(pkg)), settings.libraryPath)
+        android.util.Log.i("CapyPS5-Pkg", "install_pkg $pkg (exists=${File(pkg).isFile}, root=${settings.installPath})")
+        if (File(pkg).isFile) PkgInstallService.start(this, android.net.Uri.fromFile(File(pkg)), settings.installPath)
     }
 
     override fun onNewIntent(intent: Intent) {

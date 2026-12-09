@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
@@ -87,6 +88,7 @@ import org.capyps5.emulator.R
 import org.capyps5.emulator.Settings
 import org.capyps5.emulator.library.ExternalActionActivity
 import org.capyps5.emulator.library.GameLookup
+import org.capyps5.emulator.library.GameMoveService
 import org.capyps5.emulator.library.GameRemoval
 import org.capyps5.emulator.ui.components.NoticeAction
 import org.capyps5.emulator.ui.components.NoticeDialog
@@ -544,6 +546,8 @@ private fun GameOptionsPanel(
     // The folder an uninstall would delete, once checked; the confirmation shows while set.
     var removal by remember { mutableStateOf<GameRemoval.Check.Removable?>(null) }
     var removing by remember { mutableStateOf(false) }
+    // The game folder a move would take, once checked; the folder choice shows while set.
+    var moving by remember { mutableStateOf<GameRemoval.Check.Removable?>(null) }
     // "Recommended settings" dialog open (it asks the server as soon as it shows).
     var recommending by remember { mutableStateOf(false) }
     // Read so the rows recompose when a value changes.
@@ -693,12 +697,34 @@ private fun GameOptionsPanel(
                     }
                 },
             ),
+            if (settings.libraryPaths.size > 1) {
+                SettingItem(
+                    context.getString(R.string.move_game), context.getString(R.string.move_game_desc),
+                    onConfirm = {
+                        scope.launch {
+                            val check = withContext(Dispatchers.IO) { GameRemoval.check(game, settings.libraryPaths) }
+                            when (check) {
+                                is GameRemoval.Check.Removable -> moving = check
+                                is GameRemoval.Check.Refused -> message = context.getString(
+                                    when (check.reason) {
+                                        GameRemoval.Reason.OutsideLibrary -> R.string.move_outside_library
+                                        GameRemoval.Reason.LibraryRoot -> R.string.move_library_root
+                                        GameRemoval.Reason.SeveralGames -> R.string.move_several_games
+                                        GameRemoval.Reason.Missing -> R.string.uninstall_missing
+                                    },
+                                    check.directory,
+                                )
+                            }
+                        }
+                    },
+                )
+            } else null,
             SettingItem(context.getString(R.string.play), null, onConfirm = onPlay),
         ) + listOfNotNull(message?.let { SettingItem(it) })
     }
     if (row >= items.size) row = items.size - 1
 
-    OnNavKey(enabled = !editingEffects && !recommending && removal == null) { key ->
+    OnNavKey(enabled = !editingEffects && !recommending && removal == null && moving == null) { key ->
         val item = items.getOrNull(row)
         when (key) {
             NavKey.Up -> row = (row - 1).mod(items.size)
@@ -760,6 +786,37 @@ private fun GameOptionsPanel(
             // Taps on the dialog must not reach the scrim behind it, which closes the panel.
             Box(Modifier.fillMaxSize().clickable(enabled = false) {}) {
                 AiConfigDialog(game, settings, onClose = { recommending = false })
+            }
+        }
+        moving?.let { source ->
+            // Every other library folder is a destination; cancel comes first.
+            val here = source.directory.parentFile?.canonicalPath
+            val targets = settings.libraryPaths.filter { java.io.File(it).canonicalPath != here }
+            Box(Modifier.fillMaxSize().clickable(enabled = false) {}) {
+                NoticeDialog(
+                    title = stringResource(R.string.move_choose_title, game.titleName),
+                    icon = Icons.Filled.DriveFileMove,
+                    stacked = true,
+                    actions = listOf(NoticeAction(stringResource(R.string.cancel)) { moving = null }) +
+                        targets.map { target ->
+                            NoticeAction(target) {
+                                moving = null
+                                GameMoveService.start(context, source.directory, source.bytes, target, game.titleName)
+                                onClose()
+                            }
+                        },
+                    onBack = { moving = null },
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.move_choose_body,
+                            source.directory.path,
+                            android.text.format.Formatter.formatShortFileSize(context, source.bytes),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Capy.TextSecondary,
+                    )
+                }
             }
         }
         removal?.let { target ->
