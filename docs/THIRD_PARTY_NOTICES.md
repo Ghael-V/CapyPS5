@@ -31,6 +31,8 @@ are in each component's folder under `core/3rdparty/`.
 | xxHash | BSD-2-Clause |
 | winpthread (mingw-w64) | MIT |
 | AndroidX, Jetpack Compose, Kotlin | Apache-2.0 |
+| ooz (Kraken decompressor, separate helper program) | GPL-3.0-or-later |
+| sse2neon (in the ooz helper) | MIT |
 
 CapyPS5 does not include any software or firmware from Sony Interactive Entertainment. Games must
 be dumped by their owners from their own consoles.
@@ -41,3 +43,10 @@ reader used to open fake-signed packages (fPKG). No keys for retail packages are
 import keys from their own consoles. The PS5 package reader (`core/src/common/pkg/`) derives from a
 contribution to KytyPS5 (pull request #2645, `GPL-2.0-only`) and reads fake-signed (debug) PS5
 packages only, which use no keys.
+
+Kraken helper: PS5 package blocks are decompressed by `ooz_helper` (`core/3rdparty/ooz/`), built
+from powzix's ooz (`GPL-3.0-or-later`) with sse2neon (`MIT`). Because GPL-3.0 code cannot be combined
+with this `GPL-2.0-only` program, the helper is a separate program under `GPL-3.0-or-later`: the app
+ships it as `libooz_helper.so` and runs it as a child process that exchanges plain bytes over a
+socket; nothing of it is linked into the emulator. Its complete source, local changes and license
+are in `core/3rdparty/ooz/` (`README-capy.md`).

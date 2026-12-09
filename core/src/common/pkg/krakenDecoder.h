@@ -16,9 +16,14 @@
 // are derived from the payload header and the NAPS geometry: no expected
 // output byte, code-length table or oracle value is embedded here, and no
 // GPL-3.0 implementation was read or copied.
+//
+// CapyPS5: blocks go first to the Kraken helper (krakenHelper.h), a separate
+// GPL-3.0 program built from ooz that decodes every Kraken variant; the built-in
+// general path is the fallback when the helper is missing or refuses a block.
 
 #include "common/pkg/kraken/chunkFrame.h"
 #include "common/pkg/kraken/fullBlockGeneral.h"
+#include "common/pkg/krakenHelper.h"
 #include "common/pkg/packageError.h"
 
 #include <algorithm>
@@ -101,6 +106,11 @@ inline void DecodeKrakenBlock(std::span<const uint8_t> payload, uint32_t uncomp,
 		PkgFail(PkgError::Corrupt, "Kraken block has inconsistent geometry");
 	}
 
+	std::string helperError;
+	if (KrakenHelper::Decode(payload, evenComp, flags, dst, &helperError)) {
+		return;
+	}
+
 	// The general decoder derives every array header (stored or Huffman), the
 	// post-control array start (including an excess continuation byte) and the
 	// two-chunk split entirely from the bitstream.  The old caller-side Lit probe
@@ -118,7 +128,8 @@ inline void DecodeKrakenBlock(std::span<const uint8_t> payload, uint32_t uncomp,
 	    codeLengthStartBit, huffSrcEnd, litCount, oracle);
 	if (result.status != Kraken::GeneralFullResult::Status::Ok) {
 		FailUnsupported("stage=" + result.stage + ", bit=" +
-		                    std::to_string(result.bitPos) + ": " + result.detail,
+		                    std::to_string(result.bitPos) + ": " + result.detail +
+		                    "; " + helperError,
 		                context);
 	}
 	if (result.output.size() != dst.size()) {

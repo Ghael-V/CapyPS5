@@ -590,6 +590,15 @@ add_executable(archive_file_tests EXCLUDE_FROM_ALL
 target_link_libraries(archive_file_tests common ZArchive::zarchive)
 target_include_directories(archive_file_tests PRIVATE ${inc_headers})
 
+add_executable(kraken_helper_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/KrakenHelperTests.cpp"
+)
+target_link_libraries(kraken_helper_tests common)
+target_include_directories(kraken_helper_tests PRIVATE ${inc_headers})
+if(NOT MSVC AND NOT KYTY_CLANG_CL)
+	set_source_files_properties("${KYTY_TESTS_DIR}/KrakenHelperTests.cpp" PROPERTIES COMPILE_OPTIONS "-fexceptions")
+endif()
+
 add_executable(trophy_system_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/TrophySystemTests.cpp"
 )

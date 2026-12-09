@@ -74,6 +74,9 @@ object NativeBridge {
         fun onProgress(done: Long, total: Long): Boolean
     }
 
+    /** Path of the Kraken helper program that decodes PS5 package blocks (a separate GPL-3.0 executable). */
+    external fun nativeSetKrakenHelper(path: String)
+
     /** Fake/debug PS5 package at [path]: "titleId	contentId	totalBytes", or "!reason	message". */
     external fun nativePs5PkgInfo(path: String): String
 

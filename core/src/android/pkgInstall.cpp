@@ -5,6 +5,7 @@
 // common/pkg reader (KytyPS5 pull request #2645) and writes its files to a folder.
 // Built with exceptions, like the reader; nothing here throws past the JNI boundary.
 
+#include "common/pkg/krakenHelper.h"
 #include "common/pkg/packageError.h"
 #include "common/pkg/packageSource.h"
 #include "common/pkg/ps5Cnt.h"
@@ -78,6 +79,12 @@ std::string Guard(Body&& body) {
 
 extern "C" {
 
+// The Kraken helper program (a separate GPL-3.0 executable, see common/pkg/krakenHelper.h).
+JNIEXPORT void JNICALL Java_org_capyps5_emulator_NativeBridge_nativeSetKrakenHelper(JNIEnv* env, jclass /*clazz*/,
+                                                                                    jstring jpath) {
+	Common::Pkg::KrakenHelper::SetPath(ToString(env, jpath));
+}
+
 // "<titleId>\t<contentId>\t<total bytes>", or "!<reason>\t<message>".
 JNIEXPORT jstring JNICALL Java_org_capyps5_emulator_NativeBridge_nativePs5PkgInfo(JNIEnv* env, jclass /*clazz*/,
                                                                                    jstring jpath) {
@@ -88,6 +95,8 @@ JNIEXPORT jstring JNICALL Java_org_capyps5_emulator_NativeBridge_nativePs5PkgInf
 		const auto total = static_cast<long long>(tree.filesSize + package->Cnt().filesSize);
 		return package->GetTitleId() + "\t" + package->ContentId() + "\t" + std::to_string(total);
 	});
+	// The helper is only needed while a package is read.
+	Common::Pkg::KrakenHelper::Stop();
 	return env->NewStringUTF(result.c_str());
 }
 
@@ -165,6 +174,8 @@ JNIEXPORT jstring JNICALL Java_org_capyps5_emulator_NativeBridge_nativePs5PkgExt
 		report(true);
 		return "";
 	});
+	// The helper is only needed while a package is read.
+	Common::Pkg::KrakenHelper::Stop();
 	return env->NewStringUTF(result.c_str());
 }
 

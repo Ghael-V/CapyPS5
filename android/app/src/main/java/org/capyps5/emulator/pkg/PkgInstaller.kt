@@ -64,6 +64,8 @@ class PkgInstaller(private val context: Context, private val root: File) {
     }
 
     private fun installPs5(path: String, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean): Result {
+        // Kraken blocks are decoded by the bundled helper program, run from nativeLibraryDir.
+        NativeBridge.nativeSetKrakenHelper(File(context.applicationInfo.nativeLibraryDir, "libooz_helper.so").path)
         val info = NativeBridge.nativePs5PkgInfo(path).let(::checkNative).split('\t')
         val titleId = info.getOrNull(0)?.takeIf { TITLE_ID.matches(it) }
             ?: throw PkgException(PkgException.Reason.Corrupt, "no title id")
