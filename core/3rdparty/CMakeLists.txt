@@ -266,3 +266,8 @@ if (ANDROID)
 	set(TUNE_ARCH "generic" CACHE STRING "" FORCE)
 	add_subdirectory(FEX EXCLUDE_FROM_ALL)
 endif()
+
+# Kraken helper for PS5 packages: a separate GPL-3.0 program, see ooz/README-capy.md.
+if(NOT MSVC AND NOT KYTY_CLANG_CL)
+	add_subdirectory(ooz)
+endif()

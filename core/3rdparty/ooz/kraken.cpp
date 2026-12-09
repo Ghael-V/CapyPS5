@@ -2236,7 +2236,11 @@ bool Kraken_UnpackOffsets(const byte *src, const byte *src_end,
   bits_b.p_end = src;
   BitReader_RefillBackwards(&bits_b);
 
-  if (!excess_flag) {
+  if (excess_flag) {
+    // CapyPS5: one long length per 255 in the packed length stream.
+    for (i = 0; i < packed_litlen_stream_size; i++)
+      u32_len_stream_size += packed_litlen_stream[i] == 255;
+  } else {
     if (bits_b.bits < 0x2000)
       return false;
     n = 31 - BSR(bits_b.bits);
@@ -2288,22 +2292,51 @@ bool Kraken_UnpackOffsets(const byte *src, const byte *src_end,
    
   uint32 *u32_len_stream = u32_len_stream_buf,
          *u32_len_stream_end = u32_len_stream_buf + u32_len_stream_size;
-  for (i = 0; i + 1 < u32_len_stream_size; i += 2) {
-    if (!BitReader_ReadLength(&bits_a, &u32_len_stream[i + 0]))
-      return false;
-    if (!BitReader_ReadLengthB(&bits_b, &u32_len_stream[i + 1]))
+  if (excess_flag) {
+    // CapyPS5: the long lengths have their own substream right after src_end,
+    // read from both ends like the shared one. The distance readers are not
+    // required to meet here, as in pkg-to-anyps5.
+    if (u32_len_stream_size != 0) {
+      BitReader len_a, len_b;
+      len_a.bitpos = 24;
+      len_a.bits = 0;
+      len_a.p = src_end;
+      len_a.p_end = src_end + excess_bytes;
+      BitReader_Refill(&len_a);
+      len_b.bitpos = 24;
+      len_b.bits = 0;
+      len_b.p = src_end + excess_bytes;
+      len_b.p_end = src_end;
+      BitReader_RefillBackwards(&len_b);
+      for (i = 0; i + 1 < u32_len_stream_size; i += 2) {
+        if (!BitReader_ReadLength(&len_a, &u32_len_stream[i + 0]))
+          return false;
+        if (!BitReader_ReadLengthB(&len_b, &u32_len_stream[i + 1]))
+          return false;
+      }
+      if (i < u32_len_stream_size) {
+        if (!BitReader_ReadLength(&len_a, &u32_len_stream[i + 0]))
+          return false;
+      }
+    }
+  } else {
+    for (i = 0; i + 1 < u32_len_stream_size; i += 2) {
+      if (!BitReader_ReadLength(&bits_a, &u32_len_stream[i + 0]))
+        return false;
+      if (!BitReader_ReadLengthB(&bits_b, &u32_len_stream[i + 1]))
+        return false;
+    }
+    if (i < u32_len_stream_size) {
+      if (!BitReader_ReadLength(&bits_a, &u32_len_stream[i + 0]))
+        return false;
+    }
+
+    bits_a.p -= (24 - bits_a.bitpos) >> 3;
+    bits_b.p += (24 - bits_b.bitpos) >> 3;
+
+    if (bits_a.p != bits_b.p)
       return false;
   }
-  if (i < u32_len_stream_size) {
-    if (!BitReader_ReadLength(&bits_a, &u32_len_stream[i + 0]))
-      return false;
-  }
-
-  bits_a.p -= (24 - bits_a.bitpos) >> 3;
-  bits_b.p += (24 - bits_b.bitpos) >> 3;
-
-  if (bits_a.p != bits_b.p)
-    return false;
 
   for (i = 0; i < packed_litlen_stream_size; i++) {
     uint32 v = packed_litlen_stream[i];
@@ -2336,12 +2369,27 @@ bool Kraken_ReadLzTable(int mode,
     src += 8;
   }
 
+  // CapyPS5: newer Kraken encoders (every Kraken block of a PS5 package) put a
+  // flag byte 10xxxxxx here. Its low six bits, plus the next byte times 32 when
+  // they exceed 31, give the size of a substream at the end of the chunk that
+  // holds the long length values; the entropy streams end before it. Format as
+  // implemented by LibProsperoPKG and pkg-to-anyps5 (both GPL-3.0).
+  bool excess_flag = false;
+  int excess_bytes = 0;
   if (*src & 0x80) {
     uint8 flag = *src++;
     if ((flag & 0xc0) != 0x80)
       return false; // reserved flag set
-
-    return false; // excess bytes not supported
+    excess_flag = true;
+    excess_bytes = flag & 0x3f;
+    if (excess_bytes > 0x1f) {
+      if (src >= src_end)
+        return false;
+      excess_bytes += *src++ * 0x20;
+    }
+    if (src_end - src < excess_bytes)
+      return false;
+    src_end -= excess_bytes;
   }
 
   // Disable no copy optimization if source and dest overlap
@@ -2434,7 +2482,7 @@ bool Kraken_ReadLzTable(int mode,
   return Kraken_UnpackOffsets(src, src_end, packed_offs_stream, packed_offs_stream_extra,
                               lztable->offs_stream_size, offs_scaling,
                               packed_len_stream, lztable->len_stream_size,
-                              lztable->offs_stream, lztable->len_stream, 0, 0);
+                              lztable->offs_stream, lztable->len_stream, excess_flag, excess_bytes);
 }
 
 
@@ -4152,6 +4200,10 @@ FAIL:
 // The decompressor will write outside of the target buffer.
 #define SAFE_SPACE 64
 
+// CapyPS5: the Windows command line (it loads the Oodle DLL to compare) is left
+// out of the helper build.
+#if !defined(OOZ_NO_CLI)
+
 void error(const char *s, const char *curfile = NULL) {
   if (curfile)
     fprintf(stderr, "%s: ", curfile);
@@ -4450,3 +4502,4 @@ int main(int argc, char *argv[]) {
   return 0;
 }
 
+#endif // !OOZ_NO_CLI
