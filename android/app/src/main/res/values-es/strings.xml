@@ -366,10 +366,9 @@
     <string name="trophies_open">Ver trofeos</string>
     <string name="whats_new_title">Lo nuevo en la v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Instala juegos y actualizaciones desde paquetes (PKG): paquetes de PS4 y PS5 con firma fake, y paquetes retail de PS4 con las claves de tu propia consola. Se instala en segundo plano con progreso, y una actualización se aplica sobre su juego.</item>
-        <item>Desinstala un juego desde sus opciones: su carpeta se borra tras confirmar, y las partidas, los trofeos y los ajustes se conservan.</item>
-        <item>Los juegos de PS4 que crean sus propios semáforos (como novelas visuales hechas con Python) ya no se cierran tras arrancar.</item>
-        <item>Las texturas de PS4 cuyos tamaños menores dibuja el propio juego ya no salen con basura, lo que arregla los menús y personajes de algunos juegos 2D.</item>
+        <item>Elige la carpeta donde se instalan los paquetes: Ajustes → Carpetas de juegos → Carpeta de instalación. Puede ser cualquier carpeta.</item>
+        <item>Mueve un juego instalado a otra carpeta de la biblioteca desde sus opciones. Se hace en segundo plano y no se borra nada hasta que la copia termina.</item>
+        <item>Paquetes de PS5 (experimental): un descompresor nuevo lee los bloques Kraken que hacían fallar a la mayoría de paquetes. Todavía no se ha probado con muchos paquetes reales.</item>
     </string-array>
     <string name="option_language">Idioma de la consola</string>
     <string name="option_language_desc">El idioma que el juego cree que usa la consola. Si el juego no lo incluye, usará el suyo por defecto.</string>
