@@ -5,6 +5,7 @@
 #include "graphics/shader/recompiler/ir/passes/ShaderInfoCollection.h"
 
 #include "common/assert.h"
+#include "common/debugFlags.h"
 #include "common/logging/log.h"
 #include "graphics/shader/recompiler/HostFeatures.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
@@ -691,6 +692,23 @@ void CollectShaderInfo(Program& program, ShaderStageInputInfo input_info) {
 	}
 	for (uint32_t i = 0; i < inputs.builtin_count; i++) {
 		AddBuiltinInput(info, inputs.builtins[i]);
+	}
+	// A wave32 that may share a wider host subgroup picks its ballot word and lanes by the host
+	// lane (Spirv::EmitterState::wave32_wide). Stages that run one-lane waves (no subgroup
+	// operations on the host) do not need it; emulated mesh shaders run as compute.
+	static Common::DebugFlags::CachedValue wave32_lane_word("debug.capy.wave32_lane_word", 1);
+	if (program.wave_size == 32u && (info.subgroup_ballot || info.subgroup_shuffle) &&
+	    wave32_lane_word.Get() != 0) {
+		uint32_t stage_bit = 0x1u; // VK_SHADER_STAGE_VERTEX_BIT
+		switch (program.stage) {
+			case ShaderType::Compute: stage_bit = 0x20u; break;
+			case ShaderType::Pixel: stage_bit = 0x10u; break;
+			case ShaderType::TessellationControl: stage_bit = 0u; break; // not wave32_wide
+			case ShaderType::TessellationEvaluation: stage_bit = 0x4u; break;
+			case ShaderType::Mesh: stage_bit = 0x80u | 0x20u; break;
+			default: break;
+		}
+		info.subgroup_local_invocation_id |= (g_host_features.subgroup_stages & stage_bit) != 0u;
 	}
 	program.shader_info_complete = true;
 }

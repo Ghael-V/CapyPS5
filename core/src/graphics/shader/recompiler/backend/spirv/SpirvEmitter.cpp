@@ -251,6 +251,15 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 		                    (program.stage == ShaderType::Pixel && single_lane_ps.Get() != 0);
 	}
 	DefineModule(state);
+	// A wave32 guest may share a 64- or 128-lane host subgroup with other guest waves (fragment
+	// and compute shaders on Adreno, whose subgroups are never 32 lanes wide). Needs the lane id,
+	// which ShaderInfoCollection declares for such shaders. Hull shaders keep their lane mapping
+	// (LaneId is the control point there).
+	static Common::DebugFlags::CachedValue wave32_lane_word("debug.capy.wave32_lane_word", 1);
+	state.wave32_wide = program.wave_size == 32u && state.lane_count == 1 && !state.single_lane &&
+	                    program.stage != ShaderType::TessellationControl &&
+	                    state.subgroup_local_invocation_id_variable != 0 &&
+	                    wave32_lane_word.Get() != 0;
 	ValidateNativeProgram(program, program.stage == ShaderType::Compute &&
 	                                   input_info.compute != nullptr && input_info.compute->lds_storage);
 	EmitProgram(state);
