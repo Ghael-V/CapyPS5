@@ -1268,10 +1268,10 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 	     depth_color_copy);
 	if (direct_copy) {
 		destination.CopyImage(source);
+	} else if (source.backing.samples != 1 || destination.backing.samples != 1) {
+		// A buffer cannot hold samples (CopyD16 included): a fragment pass copies each one.
+		m_blit_helper.CopyMsaa(source, destination);
 	} else if (!CopyD16(destination, source)) {
-		if (source.backing.samples != 1 || destination.backing.samples != 1) {
-			EXIT("TextureCache: cross-format multisample image copy is unsupported\n");
-		}
 		auto& copy_buffer = m_buffer_cache.GetUtilityBuffer(MemoryUsage::DeviceLocal);
 		destination.CopyImageWithBuffer(source, copy_buffer, m_tiler);
 	}
@@ -1468,7 +1468,9 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		const bool copy_supported =
 		    cached.backing.samples == 1 || cached.backing.format == replacement.backing.format ||
 		    (!cached.info.IsDepth() && !replacement.info.IsDepth() &&
-		     ImageViewOps::FormatsCompatible(cached.backing.format, replacement.backing.format));
+		     ImageViewOps::FormatsCompatible(cached.backing.format, replacement.backing.format)) ||
+		    // BlitHelper::CopyMsaa converts multisampled depth by value.
+		    (cached.info.IsDepth() && replacement.info.IsDepth());
 		if (copy_supported) {
 			// The copy covers only the cached extent. A larger replacement first loads the guest
 			// bytes, so texels outside the overlap hold guest contents rather than undefined data.

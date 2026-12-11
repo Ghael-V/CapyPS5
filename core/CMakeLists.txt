@@ -437,6 +437,27 @@ foreach(shader_source IN LISTS gpu_blit_shader_sources)
 	)
 	list(APPEND gpu_blit_shader_headers "${shader_header}")
 endforeach()
+# Multisampled cross-format copies (BlitHelper::CopyMsaa): one source, four variants.
+foreach(variant IN ITEMS "uint_uint;-DSRC_UINT;-DDST_UINT" "float_uint;-DSRC_FLOAT;-DDST_UINT"
+                         "uint_depth;-DSRC_UINT;-DDST_DEPTH" "float_depth;-DSRC_FLOAT;-DDST_DEPTH")
+	list(GET variant 0 variant_name)
+	list(SUBLIST variant 1 -1 variant_defines)
+	set(shader_source "${gpu_tiler_shader_dir}/gpu_blit_ms_copy.frag")
+	set(shader_spv "${gpu_blit_generated_dir}/gpu_blit_ms_copy_${variant_name}.spv")
+	set(shader_header "${gpu_blit_generated_dir}/gpu_blit_ms_copy_${variant_name}_spv.h")
+	string(TOUPPER "GPU_BLIT_MS_COPY_${variant_name}_SPV" shader_symbol)
+	add_custom_command(
+		OUTPUT "${shader_header}"
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${gpu_blit_generated_dir}"
+		COMMAND "${KYTY_GLSLANG_VALIDATOR}" -V --target-env vulkan1.3 -Os ${variant_defines}
+		        "-I${gpu_tiler_shader_dir}" -o "${shader_spv}" "${shader_source}"
+		COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_spv} -DOUTPUT=${shader_header}
+		        -DSYMBOL=${shader_symbol} -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
+		DEPENDS "${shader_source}" "${gpu_tiler_shader_dir}/gpu_tiler_color.inc"
+		VERBATIM
+	)
+	list(APPEND gpu_blit_shader_headers "${shader_header}")
+endforeach()
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
 
 # Frame generation (presentation): motion search and interpolation between presented frames.
