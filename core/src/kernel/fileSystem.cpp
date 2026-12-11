@@ -41,6 +41,10 @@
 #include <sys/time.h>
 #endif
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__linux__)
+#include <sys/random.h>
+#endif
+
 namespace Libs::LibKernel::FileSystem {
 
 // See ReadIntoGuest: OK, or the kernel error for its EFAULT / EIO. `buf` is the guest address; the
@@ -151,12 +155,34 @@ static bool IsRandomDevice(const std::string& path) {
 	return path == "/dev/random" || path == "/dev/urandom";
 }
 
+// A read of /dev/random or /dev/urandom. It used to call std::random_device once per byte and keep
+// 8 of its 32 bits, which is slow for games that read many random bytes while they load.
+// Linux and Android: the kernel's generator in one call (getrandom, the source of /dev/urandom).
 static void FillRandomBuffer(void* buf, size_t nbytes) {
-	auto*              out = reinterpret_cast<uint8_t*>(buf);
+	auto* out = reinterpret_cast<uint8_t*>(buf);
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && defined(__linux__)
+	size_t done = 0;
+	while (done < nbytes) {
+		const auto got = getrandom(out + done, nbytes - done, 0);
+		if (got <= 0) {
+			if (got < 0 && errno == EINTR) {
+				continue;
+			}
+			break;
+		}
+		done += static_cast<size_t>(got);
+	}
+	if (done == nbytes) {
+		return;
+	}
+	out += done;
+	nbytes -= done;
+#endif
+	// Elsewhere (or if getrandom failed): std::random_device, all 32 bits of each value.
 	std::random_device random;
-
-	for (size_t i = 0; i < nbytes; i++) {
-		out[i] = static_cast<uint8_t>(random());
+	for (size_t i = 0; i < nbytes; i += 4) {
+		const uint32_t value = random();
+		std::memcpy(out + i, &value, std::min<size_t>(4, nbytes - i));
 	}
 }
 
