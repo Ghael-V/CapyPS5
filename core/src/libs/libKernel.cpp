@@ -3807,6 +3807,7 @@ LIB_DEFINE(InitLibKernel_1_FS) {
 	LIB_FUNC("1-LFLmRFxxM", FileSystem::KernelMkdir);
 	LIB_FUNC("naInUjYt3so", FileSystem::KernelRmdir);
 	LIB_FUNC("uWyW3v98sU4", FileSystem::KernelCheckReachability);
+	LIB_FUNC("fgIsQ10xYVA", FileSystem::KernelChmod);
 }
 
 // A PS4 Pro would answer 1; we present the base console.

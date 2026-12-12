@@ -1222,6 +1222,25 @@ int64_t KYTY_SYSV_ABI KernelLseek(int d, int64_t offset, int whence) {
 	return static_cast<int64_t>(position);
 }
 
+// sceKernelChmod: the guest file system keeps no modes, so a change on an existing path is
+// accepted and dropped.
+int KYTY_SYSV_ABI KernelChmod(const char* path, uint16_t mode) {
+	PRINT_NAME();
+
+	if (path == nullptr) {
+		return KERNEL_ERROR_EFAULT;
+	}
+
+	LOGF("\t KernelChmod: %s, mode = 0%o\n", path, static_cast<unsigned>(mode));
+
+	if (IsRandomDevice(path)) {
+		return OK;
+	}
+
+	FileStat st {};
+	return KernelStat(path, &st);
+}
+
 int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 	PRINT_NAME();
 
