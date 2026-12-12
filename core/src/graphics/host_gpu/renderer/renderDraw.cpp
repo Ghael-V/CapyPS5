@@ -774,8 +774,9 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		              ImageSubresourceRange {view.base_level, view.level_count, view.base_layer,
 		                                     view.layer_count},
 		              buffer.Handle());
-		state.width        = std::min(state.width, image.backing.extent.width);
-		state.height       = std::min(state.height, image.backing.extent.height);
+		// A view of a lower mip of a larger image renders at that level's extent, like color.
+		state.width  = std::min(state.width, std::max(image.backing.extent.width >> view.base_level, 1u));
+		state.height = std::min(state.height, std::max(image.backing.extent.height >> view.base_level, 1u));
 		state.guest_width  = std::min(state.guest_width, depth.desc.info.extent.width);
 		state.guest_height = std::min(state.guest_height, depth.desc.info.extent.height);
 		if (scale_known && image.scale != state.scale) {
