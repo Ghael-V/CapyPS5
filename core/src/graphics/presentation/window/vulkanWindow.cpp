@@ -791,6 +791,35 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	if (graphics.bc_textures_decoded) {
 		LOGF("BCn textures are unsupported: they are decoded on upload\n");
 	}
+	// The BDA page table covers the whole guest address space (768 MiB dense) but holds few
+	// pages: a sparse buffer backs only the ranges buffers register. Needs unbound ranges to read
+	// zero and a queue that binds sparse memory; otherwise the table stays dense.
+	// `setprop debug.capy.bda_sparse 0` keeps the dense table.
+	{
+		static Common::DebugFlags::CachedValue bda_sparse("debug.capy.bda_sparse", 1);
+		uint32_t queue_family_count = 0;
+		physical_device.getQueueFamilyProperties(&queue_family_count, nullptr);
+		std::vector<vk::QueueFamilyProperties> queue_families(queue_family_count);
+		physical_device.getQueueFamilyProperties(&queue_family_count, queue_families.data());
+		const bool sparse_queue =
+		    queue_family < queue_family_count &&
+		    (queue_families[queue_family].queueFlags & vk::QueueFlagBits::eSparseBinding);
+		graphics.sparse_buffers_enabled =
+		    bda_sparse.Get() != 0 && supported_features2.features.sparseBinding == VK_TRUE &&
+		    supported_features2.features.sparseResidencyBuffer == VK_TRUE &&
+		    graphics.physical_device_properties.sparseProperties.residencyNonResidentStrict ==
+		        VK_TRUE &&
+		    sparse_queue;
+		device_features.sparseBinding         = graphics.sparse_buffers_enabled ? VK_TRUE : VK_FALSE;
+		device_features.sparseResidencyBuffer = graphics.sparse_buffers_enabled ? VK_TRUE : VK_FALSE;
+		LOGF("Vulkan sparse buffers: %s (sparseBinding=%d sparseResidencyBuffer=%d "
+		     "nonResidentStrict=%d queue=%d)\n",
+		     graphics.sparse_buffers_enabled ? "BDA page table sparse" : "BDA page table dense",
+		     supported_features2.features.sparseBinding,
+		     supported_features2.features.sparseResidencyBuffer,
+		     graphics.physical_device_properties.sparseProperties.residencyNonResidentStrict,
+		     sparse_queue ? 1 : 0);
+	}
 	device_features.fragmentStoresAndAtomics = VK_TRUE;
 	device_features.samplerAnisotropy        = supported_features2.features.samplerAnisotropy;
 	graphics.sampler_anisotropy_enabled      = device_features.samplerAnisotropy == VK_TRUE;

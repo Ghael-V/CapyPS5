@@ -30,6 +30,9 @@ enum class MemoryUsage : uint8_t {
 	Upload,
 	Download,
 	Stream,
+	// Device-local; a sparse residency buffer with no memory bound when the device has
+	// GraphicContext::sparse_buffers_enabled (ranges are bound by CommitSparse), else DeviceLocal.
+	Sparse,
 };
 
 inline constexpr vk::BufferUsageFlags ReadFlags =
@@ -72,6 +75,10 @@ public:
 	              vk::AccessFlags destination_after  = vk::AccessFlagBits::eMemoryRead |
 	                                                   vk::AccessFlagBits::eMemoryWrite);
 	void Fill(uint64_t offset, uint64_t size, uint32_t value);
+	[[nodiscard]] bool IsSparse() const noexcept { return !m_sparse_chunks.empty(); }
+	// Binds zeroed memory to the 1 MiB chunks of a sparse buffer the range touches (no-op for
+	// other buffers). Waits for the GPU when it binds a new chunk.
+	void CommitSparse(uint64_t offset, uint64_t size);
 
 	// BufferCache state lives directly on the resource.
 	bool   is_deleted   = false;
@@ -94,6 +101,7 @@ private:
 	vk::DeviceAddress             m_device_address = 0;
 	vk::Buffer                    m_buffer     = nullptr;
 	VmaAllocation                 m_allocation = nullptr;
+	std::vector<VmaAllocation>    m_sparse_chunks;
 	uint64_t                      m_size;
 	bool                          m_coherent = false;
 	std::span<uint8_t>            m_mapped;

@@ -198,6 +198,12 @@ size_t CommandScheduler::CommandPool::Grow() {
 	return first;
 }
 
+vk::CommandBuffer CommandScheduler::CommandPool::Reserve() {
+	const auto index = Grow();
+	m_ticks[index]   = UINT64_MAX;
+	return m_buffers[index];
+}
+
 vk::CommandBuffer CommandScheduler::CommandPool::Commit() {
 	auto       gpu_tick = m_master.KnownGpuTick();
 	const auto search   = [this, &gpu_tick](size_t begin, size_t end) -> std::optional<size_t> {
@@ -239,6 +245,39 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 
 CommandScheduler::~CommandScheduler() {
 	Shutdown();
+	if (m_detached_fence != nullptr) {
+		m_graphics.device.destroyFence(m_detached_fence, nullptr);
+	}
+}
+
+vk::CommandBuffer CommandScheduler::BeginDetached() {
+	CheckActive();
+	if (m_detached_command == nullptr) {
+		m_detached_command = m_command_pool.Reserve();
+		const vk::FenceCreateInfo create {};
+		RequireVulkanSuccess(m_graphics.device.createFence(&create, nullptr, &m_detached_fence),
+		                     "create detached command fence");
+	}
+	vk::CommandBufferBeginInfo begin {};
+	begin.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
+	RequireVulkanSuccess(m_detached_command.begin(&begin), "begin detached command buffer");
+	return m_detached_command;
+}
+
+void CommandScheduler::SubmitDetached() {
+	RequireVulkanSuccess(m_detached_command.end(), "end detached command buffer");
+	vk::SubmitInfo submit {};
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers    = &m_detached_command;
+	{
+		Common::LockGuard lock(m_graphics.queue_mutex);
+		RequireVulkanSuccess(m_graphics.queue.submit(1, &submit, m_detached_fence),
+		                     "submit detached command buffer");
+	}
+	RequireVulkanSuccess(m_graphics.device.waitForFences(1, &m_detached_fence, VK_TRUE, UINT64_MAX),
+	                     "wait for detached command buffer");
+	RequireVulkanSuccess(m_graphics.device.resetFences(1, &m_detached_fence),
+	                     "reset detached command fence");
 }
 
 void CommandScheduler::Shutdown() {
