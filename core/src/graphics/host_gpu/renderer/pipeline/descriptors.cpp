@@ -258,10 +258,15 @@ static void ValidateSampledDepthBinding(const ShaderRecompiler::IR::ImageResourc
 static bool IsSupportedStorageTextureDescriptor(const ShaderRecompiler::IR::ImageResource& resource,
                                                 const ShaderTextureResource& descriptor) {
 	const auto tile              = descriptor.TileMode();
+	// The GPU ignores BASE_ARRAY of 1D and 2D textures that are not arrays (measured on RDNA2;
+	// PS4 keeps requiring 0).
+	const bool single_slice_base_ok =
+	    ShaderRecompiler::Decoder::GetGuestIsa() != ShaderRecompiler::Decoder::GuestIsa::Gfx7 ||
+	    descriptor.BaseArray5() == 0;
 	const bool is_color_1d       = descriptor.Type() == Prospero::ImageType::kColor1D;
 	const bool is_color_1d_array = descriptor.Type() == Prospero::ImageType::kColor1DArray;
 	const bool valid_1d_slice =
-	    (is_color_1d && descriptor.Depth() == 0 && descriptor.BaseArray5() == 0) ||
+	    (is_color_1d && descriptor.Depth() == 0 && single_slice_base_ok) ||
 	    (is_color_1d_array && descriptor.BaseArray5() <= descriptor.Depth());
 	const bool is_1d = resource.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim1D &&
 	                   descriptor.Height5() == 0 && valid_1d_slice;
@@ -272,7 +277,7 @@ static bool IsSupportedStorageTextureDescriptor(const ShaderRecompiler::IR::Imag
 	const bool is_color_2d       = descriptor.Type() == Prospero::ImageType::kColor2D;
 	const bool is_color_2d_array = descriptor.Type() == Prospero::ImageType::kColor2DArray;
 	const bool valid_2d_slice =
-	    (is_color_2d && descriptor.Depth() == 0 && descriptor.BaseArray5() == 0) ||
+	    (is_color_2d && descriptor.Depth() == 0 && single_slice_base_ok) ||
 	    (is_color_2d_array && descriptor.BaseArray5() <= descriptor.Depth());
 	const bool is_2d =
 	    resource.dimension == ShaderRecompiler::Decoder::ImageDimension::Dim2D && valid_2d_slice;
@@ -429,10 +434,17 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 	        : TextureGetComponentMapping(descriptor.DstSelXYZW(), surface_format.host_to_storage);
 	// The shader declares a 1D image 2D when it is a host 2D image (HostFeatures::one_dimensional_as_2d).
 	const bool host_1d = !ShaderRecompiler::g_host_features.one_dimensional_as_2d;
+	// The GPU ignores BASE_ARRAY of 1D and 2D textures that are not arrays (measured on RDNA2 only,
+	// so the PS4 path keeps it).
+	const bool single_slice =
+	    ShaderRecompiler::Decoder::GetGuestIsa() != ShaderRecompiler::Decoder::GuestIsa::Gfx7 &&
+	    (descriptor.Type() == Prospero::ImageType::kColor1D ||
+	     descriptor.Type() == Prospero::ImageType::kColor2D);
+	const auto base_array = single_slice ? 0u : static_cast<uint32_t>(descriptor.BaseArray5());
 	switch (resource.dimension) {
 		case ShaderRecompiler::Decoder::ImageDimension::Dim1D:
 			view.type       = host_1d ? vk::ImageViewType::e1D : vk::ImageViewType::e2D;
-			view.base_layer = descriptor.BaseArray5();
+			view.base_layer = base_array;
 			if (view.base_layer >= image_layers) {
 				EXIT("texture base layer is out of bounds\n");
 			}
@@ -440,7 +452,7 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 			break;
 		case ShaderRecompiler::Decoder::ImageDimension::Dim1DArray:
 			view.type       = host_1d ? vk::ImageViewType::e1DArray : vk::ImageViewType::e2DArray;
-			view.base_layer = descriptor.BaseArray5();
+			view.base_layer = base_array;
 			if (view.base_layer >= image_layers) {
 				EXIT("texture array base layer is out of bounds\n");
 			}
@@ -454,7 +466,7 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 		case ShaderRecompiler::Decoder::ImageDimension::Dim2DArray:
 		case ShaderRecompiler::Decoder::ImageDimension::Dim2DMsaaArray:
 			view.type       = vk::ImageViewType::e2DArray;
-			view.base_layer = descriptor.BaseArray5();
+			view.base_layer = base_array;
 			if (view.base_layer >= image_layers) {
 				EXIT("texture array base layer is out of bounds\n");
 			}
@@ -463,7 +475,7 @@ static ImageViewInfo TextureViewInfo(const ShaderRecompiler::IR::ImageResource& 
 		case ShaderRecompiler::Decoder::ImageDimension::Dim2D:
 		case ShaderRecompiler::Decoder::ImageDimension::Dim2DMsaa:
 			view.type       = vk::ImageViewType::e2D;
-			view.base_layer = descriptor.BaseArray5();
+			view.base_layer = base_array;
 			if (view.base_layer >= image_layers) {
 				EXIT("texture base layer is out of bounds\n");
 			}
