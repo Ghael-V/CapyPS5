@@ -563,15 +563,13 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	m_download_images.erase(id);
 	m_pending_read_track.erase(id);
-	if (image->info.HasMetadata()) {
-		const auto metadata = m_surface_metas.find(image->info.metadata.range.address);
-		if (metadata != m_surface_metas.end() &&
-		    image->info.metadata.kind == ImageMetadataKind::Htile &&
-		    metadata->second.type == MetaDataInfo::Type::HTile && metadata->second.owner == id) {
-			// A later binding may have reused this address for another metadata type, and only
-			// the last image to acquire an HTile range releases its clear state.
-			m_surface_metas.erase(metadata);
-		}
+	if (image->info.IsDepth()) {
+		// Only the last image to acquire an HTile range releases its clear state; a depth image
+		// also owns the ranges of the depth images it replaced. A later binding may have reused an
+		// address for another metadata type.
+		std::erase_if(m_surface_metas, [id](const auto& metadata) {
+			return metadata.second.type == MetaDataInfo::Type::HTile && metadata.second.owner == id;
+		});
 	}
 	UnregisterImage(id);
 	if (m_scheduler.Active()) {
@@ -1423,9 +1421,19 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 			           {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}, clear);
 		}
 	}
-	// Deleting the owner of an HTile range erases its clear state. When the replacement uses the
-	// same range, it takes ownership first, so a pending fast clear still reaches its next pass.
-	if (cached.info.metadata.kind == ImageMetadataKind::Htile &&
+	// Deleting the owner of an HTile range erases its clear state. A depth replacement takes over
+	// every range of the cached image first: EA SPORTS UFC 6 binds one surface as D32 with one
+	// HTile and as D32S8 with another and clears each while the other format is bound, so each
+	// switch replaced the image and dropped the other HTile's pending clear.
+	// `setprop debug.capy.htile_handover 0` hands over only a range both images use, as before.
+	static Common::DebugFlags::CachedValue htile_handover("debug.capy.htile_handover", 1);
+	if (htile_handover.Get() != 0 && info.IsDepth()) {
+		for (auto& [address, surface_meta]: m_surface_metas) {
+			if (surface_meta.type == MetaDataInfo::Type::HTile && surface_meta.owner == cached_id) {
+				surface_meta.owner = replacement_id;
+			}
+		}
+	} else if (cached.info.metadata.kind == ImageMetadataKind::Htile &&
 	    replacement.info.metadata.kind == ImageMetadataKind::Htile &&
 	    replacement.info.metadata.range.address == cached.info.metadata.range.address) {
 		const auto metadata = m_surface_metas.find(cached.info.metadata.range.address);
