@@ -147,6 +147,14 @@ KernelSemaPrivate::Result KernelSemaPrivate::Cancel(int set_count, int* num_wait
 	return Result::Ok;
 }
 
+// `debug.capy.sema_fifo_signal` (default 1): a signal hands out counts in queue order and stops at
+// the first waiter that needs more than is left, and a count below 1 returns EINVAL, as measured on
+// a PS5 (firmware 13.590.001). 0 restores the old rule: any later waiter that fits is woken.
+static bool FifoSignalEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.sema_fifo_signal", 1);
+	return enabled.Get() != 0;
+}
+
 KernelSemaPrivate::Result KernelSemaPrivate::Signal(int signal_count) {
 	Common::LockGuard lock(m_mutex);
 
@@ -154,7 +162,11 @@ KernelSemaPrivate::Result KernelSemaPrivate::Signal(int signal_count) {
 		return Result::Deleted;
 	}
 
-	if (m_count + signal_count > m_max_count) {
+	if (FifoSignalEnabled()) {
+		if (signal_count < 1 || signal_count > m_max_count - m_count) {
+			return Result::InvalCount;
+		}
+	} else if (m_count + signal_count > m_max_count) {
 		return Result::InvalCount;
 	}
 
@@ -188,7 +200,11 @@ void KernelSemaPrivate::RemoveWaiter(WaitingThread* waiter) {
 }
 
 void KernelSemaPrivate::WakeWaiters() {
+	const bool fifo_signal = FifoSignalEnabled();
 	for (auto* waiter: m_waiting_threads) {
+		if (fifo_signal && !waiter->ready && waiter->need_count > m_count) {
+			break;
+		}
 		if (!waiter->ready && waiter->need_count <= m_count) {
 			m_count -= waiter->need_count;
 			waiter->result = Result::Ok;
