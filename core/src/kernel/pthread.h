@@ -59,6 +59,16 @@ struct KernelTimesec {
 	uint32_t dst_sec;
 };
 
+// The host's time zone at a UTC time, east of UTC: the standard offset, the summer time in effect
+// then, and the summer time shift of the zone.
+struct HostTimeZone {
+	int64_t standard_sec;
+	int64_t daylight_sec;
+	int64_t daylight_shift_sec;
+};
+
+HostTimeZone GetHostTimeZone(int64_t utc_time);
+
 using PthreadAttr       = PthreadAttrPrivate*;
 using Pthread           = PthreadPrivate*;
 using KernelCpumask     = uint64_t;

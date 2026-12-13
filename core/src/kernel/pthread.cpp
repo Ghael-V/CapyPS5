@@ -1275,22 +1275,6 @@ static void PthreadAttrDbgPrint(const PthreadAttr* src) {
 	     reinterpret_cast<uint64_t>(stack_addr), static_cast<uint64_t>(stack_size));
 }
 
-static constexpr int32_t DST_NONE = 0;
-static constexpr int32_t DST_MET  = 4;
-
-static int32_t GetDstSeconds() {
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	TIME_ZONE_INFORMATION tzi {};
-	const DWORD           result = GetTimeZoneInformation(&tzi);
-	return (result == TIME_ZONE_ID_DAYLIGHT ? -tzi.DaylightBias * 60 : 0);
-#else
-	const std::time_t now = std::time(nullptr);
-	std::tm           local_tm {};
-	localtime_r(&now, &local_tm);
-	return (local_tm.tm_isdst > 0 ? 3600 : 0);
-#endif
-}
-
 static bool GetPosixClockId(KernelClockid clock_id, clockid_t* out) {
 	EXIT_IF(out == nullptr);
 
@@ -3886,6 +3870,54 @@ int KYTY_SYSV_ABI KernelGettimeofday(KernelTimeval* tp) {
 	return KERNEL_ERROR_EINVAL;
 }
 
+namespace {
+
+struct HostUtcOffset {
+	int64_t seconds;
+	bool    summer_time;
+};
+
+// The host's offset from UTC (east positive) and its summer time flag at one moment.
+HostUtcOffset GetHostUtcOffset(int64_t utc_time) {
+	const auto host_time = static_cast<time_t>(utc_time);
+	struct tm  local {};
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	if (localtime_s(&local, &host_time) != 0) {
+		return {0, false};
+	}
+	return {static_cast<int64_t>(_mkgmtime(&local)) - utc_time, local.tm_isdst > 0};
+#else
+	if (localtime_r(&host_time, &local) == nullptr) {
+		return {0, false};
+	}
+	return {static_cast<int64_t>(local.tm_gmtoff), local.tm_isdst > 0};
+#endif
+}
+
+} // namespace
+
+// The host's offset is compared with three other points of the year. Where both the summer time
+// flag and the offset differ, the smaller offset is the standard one and the rest is summer time,
+// so a half-hour shift (Lord Howe Island) works too, and a permanent change of zone does not count
+// as summer time.
+HostTimeZone GetHostTimeZone(int64_t utc_time) {
+	constexpr int64_t LAST_HOST_TIME = 32503679999;
+	constexpr int64_t QUARTER_YEAR   = 91ll * 24 * 60 * 60;
+
+	const auto time   = std::clamp<int64_t>(utc_time, 0, LAST_HOST_TIME);
+	const auto offset = GetHostUtcOffset(time);
+	const auto step   = (time < 4 * QUARTER_YEAR ? QUARTER_YEAR : -QUARTER_YEAR);
+	for (int quarter = 1; quarter < 4; quarter++) {
+		const auto other = GetHostUtcOffset(time + quarter * step);
+		if (other.summer_time != offset.summer_time && other.seconds != offset.seconds) {
+			const auto standard = std::min(offset.seconds, other.seconds);
+			const auto summer   = std::max(offset.seconds, other.seconds);
+			return {standard, offset.seconds - standard, summer - standard};
+		}
+	}
+	return {offset.seconds, 0, 0};
+}
+
 int KYTY_SYSV_ABI KernelGettimezone(KernelTimezone* tz) {
 	// Hot path in Unity's time/date code.
 
@@ -3893,24 +3925,11 @@ int KYTY_SYSV_ABI KernelGettimezone(KernelTimezone* tz) {
 		return KERNEL_ERROR_EFAULT;
 	}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	TIME_ZONE_INFORMATION tzi {};
-	const DWORD           result = GetTimeZoneInformation(&tzi);
-
-	tz->tz_minuteswest = tzi.Bias;
-	tz->tz_dsttime     = (result == TIME_ZONE_ID_UNKNOWN ? DST_NONE : DST_MET);
-#else
-	const std::time_t now = std::time(nullptr);
-	std::tm           local_tm {};
-	std::tm           utc_tm {};
-	localtime_r(&now, &local_tm);
-	gmtime_r(&now, &utc_tm);
-	const auto local = std::mktime(&local_tm);
-	const auto utc   = std::mktime(&utc_tm);
-
-	tz->tz_minuteswest = static_cast<int32_t>((utc - local) / 60);
-	tz->tz_dsttime     = (local_tm.tm_isdst > 0 ? DST_MET : DST_NONE);
-#endif
+	// A console counts east of UTC despite the field's name: US Eastern in October reads -300 and
+	// 60 minutes of summer time, Central Europe in November 60 and 0.
+	const auto zone    = GetHostTimeZone(std::time(nullptr));
+	tz->tz_minuteswest = static_cast<int32_t>(zone.standard_sec / 60);
+	tz->tz_dsttime     = static_cast<int32_t>(zone.daylight_sec / 60);
 
 	return OK;
 }
