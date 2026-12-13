@@ -2244,6 +2244,11 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 		} else if (!swizzle) {
 			packed_stride &= ~(3u << 16u);
 		}
+		// PS4 buffers keep their old addressing: gfx7 has no OOB_SELECT.
+		if (Decoder::GetGuestIsa() != Decoder::GuestIsa::Gfx7 && descriptor.ChecksIndex() &&
+		    descriptor.GetSize() <= BufferResource::MaxIndexCheckedSize) {
+			packed_stride |= BufferResource::IndexCheckBit;
+		}
 		auto& buffer         = specialization.buffers[i];
 		buffer.packed_stride = packed_stride;
 		buffer.descriptor_format =
