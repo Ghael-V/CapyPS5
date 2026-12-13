@@ -4729,10 +4729,10 @@ bool KYTY_SYSV_ABI AgcDriverIsCaptureInProgress() {
 	return false;
 }
 
-int KYTY_SYSV_ABI AgcDriverUnknownU9ueyEhSkF4() {
+int KYTY_SYSV_ABI AgcDriverRegisterDefaultOwner() {
 	PRINT_NAME();
 
-	return static_cast<int>(0x8a6c9018u);
+	return OK;
 }
 
 } // namespace Gen5Driver

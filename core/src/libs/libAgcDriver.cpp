@@ -225,7 +225,7 @@ LIB_DEFINE(InitAgcDriver_1) {
 	LIB_FUNC("XlNp7jzGiPo", Gen5Driver::AgcDriverSetTFRing);
 	LIB_FUNC("MM4IZSEYytQ", Gen5Driver::AgcDriverSetHsOffchipParam);
 	LIB_FUNC("Ddwk4gLT5j0", Gen5Driver::AgcDriverIsCaptureInProgress);
-	LIB_FUNC("U9ueyEhSkF4", Gen5Driver::AgcDriverUnknownU9ueyEhSkF4);
+	LIB_FUNC("U9ueyEhSkF4", Gen5Driver::AgcDriverRegisterDefaultOwner);
 }
 
 } // namespace LibGen5Driver
