@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <span>
 #include <utility>
 #include <vector>
@@ -170,6 +171,13 @@ static constexpr uint32_t AUDIOOUT2_OBJECT_PORTS_MAX  = 512;
 static constexpr uint32_t AUDIOOUT2_PORT_SLOT_BITS    = 10;
 static constexpr uint32_t AUDIOOUT2_CONTEXT_SLOT_BITS = 4;
 
+struct AudioOut2PortGrain {
+	uint64_t              advance = 0;
+	std::vector<uint8_t>  pcm;
+	std::array<float, 16> gains {};
+	SpatialAttributes     spatial;
+};
+
 struct AudioOut2PortStateEntry {
 	bool                   used          = false;
 	AudioOut2PortHandle    handle        = 0;
@@ -185,6 +193,28 @@ struct AudioOut2PortStateEntry {
 	SpatialAttributes      spatial;
 	bool                   attributes_locked = false;
 	std::vector<uint8_t>   pcm_data;
+
+	std::deque<AudioOut2PortGrain> advanced_grains;
+
+	[[nodiscard]] bool HasPcm() const {
+		return !pcm_data.empty() ||
+		       std::any_of(advanced_grains.begin(), advanced_grains.end(),
+		                   [](const auto& grain) { return !grain.pcm.empty(); });
+	}
+
+	AudioOut2PortGrain TakeGrain(uint64_t advance, bool is_last) {
+		AudioOut2PortGrain grain;
+		const auto         advanced =
+		    std::ranges::find(advanced_grains, advance, &AudioOut2PortGrain::advance);
+		if (advanced != advanced_grains.end()) {
+			grain = std::move(*advanced);
+			advanced_grains.erase(advanced);
+		}
+		if (grain.pcm.empty() && is_last) {
+			grain = {grain.advance, std::exchange(pcm_data, {}), gains, spatial};
+		}
+		return grain;
+	}
 };
 
 struct AudioOut2ContextState {
@@ -204,6 +234,12 @@ struct AudioOut2ContextState {
 	uint32_t               max_ports           = 0;
 	// Channel slots precede object slots; each partition has its own creation limit.
 	std::vector<AudioOut2PortStateEntry> ports;
+
+	uint64_t last_advance = 0;
+	// CapyPS5: `debug.capy.audio2_advance_blocks` at creation (default 1). On, every advance
+	// keeps each port's PCM, gains and position, and a push plays each reserved block in order;
+	// off, a push plays only the ports' latest PCM once, as before.
+	bool advance_blocks = true;
 };
 struct AudioOut2SpeakerArrayState {
 	bool                        used          = false;
@@ -403,7 +439,7 @@ static size_t audioout2_pcm_size(const AudioOut2PortStateEntry& state) {
 
 static bool audioout2_context_has_queueable_device(const AudioOut2ContextState& context) {
 	for (const auto& state: context.ports) {
-		if (state.used && !state.pcm_data.empty()) {
+		if (state.used && state.HasPcm()) {
 			const int handle = !audioout2_port_type_is_object(state.port_type) ? state.audio_handle
 			                   : context.renderer != nullptr ? context.renderer->OutputHandle()
 			                                                 : context.object_audio_handle;
@@ -416,7 +452,7 @@ static bool audioout2_context_has_queueable_device(const AudioOut2ContextState& 
 }
 
 static void audioout2_mix_object(std::vector<float>& mix, uint32_t num_grains,
-                                 const AudioOut2PortStateEntry& object) {
+                                 AudioInternal::Format audio_format, const AudioOut2PortGrain& object) {
 	if (mix.empty()) {
 		mix.resize(static_cast<size_t>(num_grains) * 2, 0.0f);
 	}
@@ -437,34 +473,50 @@ static void audioout2_mix_object(std::vector<float>& mix, uint32_t num_grains,
 	right *= object.gains[0];
 	for (uint32_t frame = 0; frame < num_grains; frame++) {
 		const float sample =
-		    object.audio_format == AudioInternal::Format::FloatMono
-		        ? reinterpret_cast<const float*>(object.pcm_data.data())[frame]
-		        : reinterpret_cast<const int16_t*>(object.pcm_data.data())[frame] / 32768.0f;
+		    audio_format == AudioInternal::Format::FloatMono
+		        ? reinterpret_cast<const float*>(object.pcm.data())[frame]
+		        : reinterpret_cast<const int16_t*>(object.pcm.data())[frame] / 32768.0f;
 		mix[frame * 2] += sample * left;
 		mix[frame * 2 + 1] += sample * right;
 	}
 }
 
+// The block a push plays for one advance: the PCM, gains and position kept by that advance. The
+// last advance of the push also takes the PCM set after it; a port with nothing kept for an
+// advance but PCM for a later one plays silence there, so its later blocks keep their place.
+static AudioOut2PortGrain audioout2_take_grain_locked(AudioOut2PortStateEntry& state,
+                                                      uint64_t advance, bool is_last) {
+	auto grain = state.TakeGrain(advance, is_last);
+	if (grain.advance == advance && grain.pcm.empty() && state.HasPcm()) {
+		grain.pcm.resize(audioout2_pcm_size(state));
+	}
+	return grain;
+}
+
 // The path of `debug.capy.audio2_openal 0`: channel ports go out as they are, object ports
 // are mixed to one centered stereo bus.
 static void audioout2_collect_stereo_locked(AudioOut2ContextState* context, AudioOut2Submission& out,
-                                            std::vector<AudioInternal::OutputParam>& params) {
+                                            std::vector<AudioInternal::OutputParam>& params,
+                                            uint64_t advance, bool is_last) {
 	out.object_mix.clear();
 	// A port's PCM covers one grain: the push consumes it, so a port the game stops feeding
 	// falls silent.
 	for (auto& state: context->ports) {
-		if (!state.used || state.pcm_data.empty()) {
+		if (!state.used) {
+			continue;
+		}
+		auto grain = audioout2_take_grain_locked(state, advance, is_last);
+		if (grain.pcm.empty()) {
 			continue;
 		}
 		if (audioout2_port_type_is_object(state.port_type)) {
-			audioout2_mix_object(out.object_mix, context->num_grains, state);
+			audioout2_mix_object(out.object_mix, context->num_grains, state.audio_format, grain);
 		} else if (state.audio_handle > 0 && params.size() < AudioInternal::OUT_PORTS_MAX) {
 			const auto i = params.size();
-			out.pcm[i].swap(state.pcm_data);
-			out.gains[i] = state.gains;
+			out.pcm[i]   = std::move(grain.pcm);
+			out.gains[i] = grain.gains;
 			params.push_back({state.audio_handle, out.pcm[i].data(), out.gains[i].data()});
 		}
-		state.pcm_data.clear();
 	}
 	if (!out.object_mix.empty() && params.size() < AudioInternal::OUT_PORTS_MAX) {
 		params.push_back({context->object_audio_handle, out.object_mix.data()});
@@ -472,7 +524,7 @@ static void audioout2_collect_stereo_locked(AudioOut2ContextState* context, Audi
 }
 
 static int audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2Submission& out,
-                                         bool blocking) {
+                                         uint64_t advance, bool is_last, bool blocking) {
 	Common::LockGuard submit_lock(out.mutex);
 	g_audioout2_state_mutex.Lock();
 	auto* context = audioout2_find_context_locked(ctx);
@@ -483,7 +535,7 @@ static int audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2Su
 	std::vector<AudioInternal::OutputParam> params;
 	params.reserve(AudioInternal::OUT_PORTS_MAX);
 	if (!context->spatial) {
-		audioout2_collect_stereo_locked(context, out, params);
+		audioout2_collect_stereo_locked(context, out, params, advance, is_last);
 		g_audioout2_state_mutex.Unlock();
 		if (!params.empty()) {
 			(void)AudioInternal::AudioOutOutputs(params.data(),
@@ -497,19 +549,19 @@ static int audioout2_queue_context_audio(AudioOut2ContextHandle ctx, AudioOut2Su
 	// falls silent.
 	for (size_t i = 0; i < context->ports.size(); ++i) {
 		auto& state = context->ports[i];
+		auto  grain = audioout2_take_grain_locked(state, advance, is_last);
 		if (i >= context->max_ports) {
 			auto& object      = out.objects[i - context->max_ports];
-			object.attributes = state.spatial;
-			object.gain       = state.gains[0];
+			object.attributes = grain.spatial;
+			object.gain       = grain.gains[0];
 			object.is_float   = state.audio_format == AudioInternal::Format::FloatMono;
-			object.pcm.swap(state.pcm_data);
-		} else if (state.audio_handle > 0 && !state.pcm_data.empty()) {
+			object.pcm        = std::move(grain.pcm);
+		} else if (state.audio_handle > 0 && !grain.pcm.empty()) {
 			const auto j = params.size();
-			out.pcm[j].swap(state.pcm_data);
-			out.gains[j] = state.gains;
+			out.pcm[j]   = std::move(grain.pcm);
+			out.gains[j] = grain.gains;
 			params.push_back({state.audio_handle, out.pcm[j].data(), out.gains[j].data()});
 		}
-		state.pcm_data.clear();
 	}
 	g_audioout2_state_mutex.Unlock();
 	if (renderer) {
@@ -582,6 +634,7 @@ int KYTY_SYSV_ABI AudioOut2ContextCreate(const AudioOut2ContextParam* params, vo
 		return AUDIO_OUT2_ERROR_INVALID_PARAM;
 	}
 
+	static Common::DebugFlags::CachedValue advance_blocks("debug.capy.audio2_advance_blocks", 1);
 	const auto num_grains = params->num_grains == 0 ? 512u : params->num_grains;
 	const bool spatial    = SpatialRenderer::Enabled();
 	auto       renderer   = spatial && params->max_object_ports
@@ -618,6 +671,7 @@ int KYTY_SYSV_ABI AudioOut2ContextCreate(const AudioOut2ContextParam* params, vo
 	state->renderer            = std::move(renderer);
 	state->max_ports           = params->max_ports;
 	state->ports.resize(params->max_ports + params->max_object_ports);
+	state->advance_blocks      = advance_blocks.Get() != 0;
 	g_audioout2_state_mutex.Unlock();
 
 	LOGF("\t buffer      = 0x%016" PRIx64 "\n"
@@ -685,8 +739,13 @@ int KYTY_SYSV_ABI AudioOut2ContextAdvance(AudioOut2ContextHandle ctx) {
 		return AUDIO_OUT2_ERROR_NOT_READY;
 	}
 	state->reserved++;
+	state->last_advance++;
 	for (auto& port: state->ports) {
 		port.attributes_locked = false;
+		if (port.used && state->advance_blocks) {
+			port.advanced_grains.push_back(
+			    {state->last_advance, std::exchange(port.pcm_data, {}), port.gains, port.spatial});
+		}
 	}
 	return OK;
 }
@@ -717,13 +776,20 @@ int KYTY_SYSV_ABI AudioOut2ContextPush(AudioOut2ContextHandle ctx, uint32_t bloc
 		state->queued =
 		    std::min(state->queued + reserved, state->queue_depth - (device_paced ? 1u : 0u));
 	}
+	// Play the block of every reserved advance in order. A reservation made by the flag above has
+	// no advance of its own: it plays the ports' latest PCM, as the last advance does.
+	const auto last_advance = state->last_advance;
+	const auto blocks       = state->advance_blocks ? reserved : std::min(reserved, 1u);
 	auto&      submission   = audioout2_submission(*state);
 	const auto sleep_micros = audioout2_grain_micros(state->num_grains);
 	g_audioout2_state_mutex.Unlock();
-	if (reserved != 0) {
-		const int result = audioout2_queue_context_audio(ctx, submission, blocking != 0);
-		if (result != OK) return result;
+	int result = OK;
+	for (auto advance = last_advance - blocks + 1; advance <= last_advance; ++advance) {
+		const int queued = audioout2_queue_context_audio(ctx, submission, advance,
+		                                                 advance == last_advance, blocking != 0);
+		if (queued != OK) result = queued;
 	}
+	if (result != OK) return result;
 
 	while (blocking != 0) {
 		g_audioout2_state_mutex.Lock();
