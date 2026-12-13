@@ -75,8 +75,9 @@ constexpr int PROT_GPU_WRITE = 0x20;
 
 enum class GpuAccessMode { NoAccess, Read, Write, ReadWrite };
 
-constexpr uint64_t PAGE_TABLE_POOL_SIZE   = 4ull * 1024ull * 1024ull * 1024ull;
-constexpr uint64_t PAGE_TABLE_GRANULARITY = 2ull * 1024ull * 1024ull;
+constexpr uint64_t PAGE_TABLE_POOL_SIZE       = 4ull * 1024ull * 1024ull * 1024ull;
+constexpr uint64_t PAGE_TABLE_GRANULARITY     = 2ull * 1024ull * 1024ull;
+constexpr uint64_t PAGE_DIRECTORY_GRANULARITY = 1024ull * 1024ull * 1024ull;
 constexpr int      PAGE_TABLE_POOL_ENTRIES =
     static_cast<int>(PAGE_TABLE_POOL_SIZE / PAGE_TABLE_GRANULARITY);
 constexpr uint64_t DEFAULT_FLEXIBLE_MEMORY_SIZE = 1ull * 1024ull * 1024ull * 1024ull;
@@ -659,34 +660,70 @@ public:
 		return clamped_size;
 	}
 
-	uint64_t CountPageTableEntries(bool gpu) {
+	struct PageTables {
+		uint64_t cpu = 0;
+		uint64_t gpu = 0;
+	};
+
+	// Counted the way a PS5 does (firmware 13.60): one CPU table per 2 MiB block that holds a
+	// committed mapping, whatever its protection; one GPU table per 1 GiB region that holds a GPU
+	// mapping plus one per 2 MiB block of it, except blocks that lie inside direct memory at a
+	// 2 MiB aligned physical address (large pages). Several ranges in one block count it once.
+	PageTables CountPageTables() {
 		Common::LockGuard lock(m_mutex);
 
-		uint64_t used = 0;
-		for (const auto& r: m_ranges) {
-			if (!IsCommittedRangeType(r.type) || r.size == 0) {
+		PageTables tables;
+		Range      direct {};
+		uint64_t   next_cpu       = 0;
+		uint64_t   next_gpu       = 0;
+		uint64_t   next_directory = 0;
+		const auto count_new      = [](const Range& range, uint64_t granularity, uint64_t& next) {
+			const auto first = std::max(range.start / granularity, next);
+			next             = std::max(next, (End(range.start, range.size) - 1) / granularity + 1);
+			return next - first;
+		};
+		for (const auto& range: m_ranges) {
+			if (!IsCommittedRangeType(range.type) || range.size == 0) {
 				continue;
 			}
-
-			const bool has_cpu_access =
-			    (r.protection & (PROT_CPU_READ | PROT_CPU_WRITE | PROT_CPU_EXEC)) != 0;
-			const bool has_gpu_access = (r.protection & (PROT_GPU_READ | PROT_GPU_WRITE)) != 0;
-			if (gpu ? !has_gpu_access : !has_cpu_access) {
+			tables.cpu += count_new(range, PAGE_TABLE_GRANULARITY, next_cpu);
+			if ((range.protection & (PROT_GPU_READ | PROT_GPU_WRITE)) == 0) {
 				continue;
 			}
-
-			const auto end         = End(r.start, r.size);
-			const auto first_entry = r.start / PAGE_TABLE_GRANULARITY;
-			const auto last_entry  = (end - 1) / PAGE_TABLE_GRANULARITY;
-			used += last_entry - first_entry + 1;
+			tables.gpu += count_new(range, PAGE_DIRECTORY_GRANULARITY, next_directory) +
+			              count_new(range, PAGE_TABLE_GRANULARITY, next_gpu);
+			if (ContinuesDirectMemory(direct, range)) {
+				direct.size += range.size;
+			} else {
+				tables.gpu -= CountLargePages(direct);
+				direct = range;
+			}
 		}
-
-		return used;
+		tables.gpu -= CountLargePages(direct);
+		return tables;
 	}
 
 private:
 	static uint64_t End(uint64_t start, uint64_t size) {
 		return (UINT64_MAX - start < size ? UINT64_MAX : start + size);
+	}
+
+	static bool ContinuesDirectMemory(const Range& left, const Range& right) {
+		constexpr int gpu_access = PROT_GPU_READ | PROT_GPU_WRITE;
+		return left.type == VirtualRangeType::Direct && right.type == VirtualRangeType::Direct &&
+		       End(left.start, left.size) == right.start &&
+		       left.offset + left.size == right.offset && left.memory_type == right.memory_type &&
+		       (left.protection & gpu_access) == (right.protection & gpu_access);
+	}
+
+	static uint64_t CountLargePages(const Range& range) {
+		if (range.type != VirtualRangeType::Direct ||
+		    range.start % PAGE_TABLE_GRANULARITY != range.offset % PAGE_TABLE_GRANULARITY) {
+			return 0;
+		}
+		const auto first = (range.start + PAGE_TABLE_GRANULARITY - 1) / PAGE_TABLE_GRANULARITY;
+		const auto end   = End(range.start, range.size) / PAGE_TABLE_GRANULARITY;
+		return end > first ? end - first : 0;
 	}
 
 	static bool SameMergeKey(const Range& left, const Range& right) {
@@ -3792,10 +3829,10 @@ int KYTY_SYSV_ABI KernelGetPageTableStats(int* cpu_total, int* cpu_available, in
 		return KERNEL_ERROR_EFAULT;
 	}
 
-	const auto cpu_used =
-	    (g_virtual_ranges != nullptr ? g_virtual_ranges->CountPageTableEntries(false) : 0);
-	const auto gpu_used =
-	    (g_virtual_ranges != nullptr ? g_virtual_ranges->CountPageTableEntries(true) : 0);
+	const auto used     = (g_virtual_ranges != nullptr ? g_virtual_ranges->CountPageTables()
+	                                                   : VirtualRanges::PageTables {});
+	const auto cpu_used = used.cpu;
+	const auto gpu_used = used.gpu;
 
 	*cpu_total     = PAGE_TABLE_POOL_ENTRIES;
 	*gpu_total     = PAGE_TABLE_POOL_ENTRIES;
