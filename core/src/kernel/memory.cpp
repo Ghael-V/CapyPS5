@@ -3651,14 +3651,56 @@ static int UnmapMemoryRange(const VirtualRanges::Range& range, uint64_t vaddr, s
 // The ABI entry point and batch operations hold g_memory_operation_mutex.
 static int UnmapMemoryUnfolded(uint64_t vaddr, size_t len);
 
+// `debug.capy.munmap_holes` (default 1): sceKernelMunmap follows the rules a PS5 was measured
+// with (firmware 13.40): pages without a mapping in the range are skipped, a range with nothing
+// mapped returns 0, and an unaligned start is rounded down. 0 restores the old checks (EACCES for
+// any hole, EINVAL for an unaligned start).
+static bool MunmapHolesEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.munmap_holes", 1);
+	return enabled.Get() != 0;
+}
+
+// The guest range sceKernelMunmap works on. The start is rounded down and the end up to 16 KiB;
+// EINVAL for length 0, a start in the first page, a range that wraps and one that ends above
+// 0x800000000000. A PS4 title keeps the old start rule (16 KiB aligned, else EINVAL): rounding a
+// 4 KiB aligned start of a PS4 game down to 16 KiB could unmap the end of a neighbouring mapping.
+// The checks run on the guest address, before it is folded to the host one.
+static int MunmapGuestRange(uint64_t vaddr, uint64_t len, uint64_t* start, uint64_t* size) {
+	constexpr uint64_t page_size   = 0x4000;
+	constexpr uint64_t address_end = 0x800000000000;
+
+	const bool ps4 = Graphics::ShaderRecompiler::Decoder::GetGuestIsa() ==
+	                 Graphics::ShaderRecompiler::Decoder::GuestIsa::Gfx7;
+	if (len == 0 || (ps4 && (vaddr & (page_size - 1)) != 0)) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	*start = vaddr & ~(page_size - 1);
+	*size  = (vaddr - *start + len + page_size - 1) & ~(page_size - 1);
+	if (*start < page_size || *start > address_end || *size > address_end - *start) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	return OK;
+}
+
 static int UnmapMemory(uint64_t vaddr, size_t len) {
-	const auto host   = FoldGuestAddress(vaddr);
-	const int  result = UnmapMemoryUnfolded(host, len);
-	if (result == OK && host != vaddr && IsRemappedGuestAddress(vaddr)) {
-		MarkRemapPages(vaddr, len, false);
+	uint64_t start = vaddr;
+	uint64_t size  = len;
+	if (MunmapHolesEnabled()) {
+		if (const int result = MunmapGuestRange(vaddr, len, &start, &size); result != OK) {
+			return result;
+		}
+		// A size that rounds to 0 removes nothing, as on the console.
+		if (size == 0) {
+			return OK;
+		}
+	}
+	const auto host   = FoldGuestAddress(start);
+	const int  result = UnmapMemoryUnfolded(host, size);
+	if (result == OK && host != start && IsRemappedGuestAddress(start)) {
+		MarkRemapPages(start, size, false);
 		// The window's block stays the guest's: keep it out of hint-less searches.
-		if (!g_virtual_ranges->HasOverlap(host, len)) {
-			(void)g_virtual_ranges->Add(host, len, 0, 0, 0, VirtualRangeType::Reserved, "remap");
+		if (!g_virtual_ranges->HasOverlap(host, size)) {
+			(void)g_virtual_ranges->Add(host, size, 0, 0, 0, VirtualRangeType::Reserved, "remap");
 		}
 	}
 	return result;
@@ -3675,7 +3717,10 @@ static int UnmapMemoryUnfolded(uint64_t vaddr, size_t len) {
 	}
 	len = (len + page_size - 1) & ~(page_size - 1);
 	std::vector<VirtualRanges::Range> ranges;
-	if (!g_virtual_ranges->QuerySpan(vaddr, len, &ranges)) {
+	if (MunmapHolesEnabled()) {
+		// The pieces that are mapped; holes and a fully empty range are skipped.
+		g_virtual_ranges->QueryFragments(vaddr, len, &ranges);
+	} else if (!g_virtual_ranges->QuerySpan(vaddr, len, &ranges)) {
 		return KERNEL_ERROR_EACCES;
 	}
 #if defined(__ANDROID__)
