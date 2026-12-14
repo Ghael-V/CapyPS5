@@ -16,7 +16,7 @@ FEX local change (CapyPS5, 2026-12-07): MONITORX/MWAITX (0F 01 FA/FB) decode as 
 3rdparty/fmt https://github.com/fmtlib/fmt.git (from Kyty upstream 16a7fe6)
 3rdparty/tracy https://github.com/wolfpld/tracy.git (from Kyty upstream 16a7fe6)
 3rdparty/spdlog https://github.com/gabime/spdlog.git (from Kyty upstream 16a7fe6)
-3rdparty/LibAtrac9 https://github.com/shadps4-emu/ext-LibAtrac9.git (from Kyty upstream 16a7fe6) + upstream 946e05a9212976626a9f5e52f29c0a7202871f29 (MIT, Prevent bitstream overruns) (2026-12-15)
+3rdparty/LibAtrac9 https://github.com/shadps4-emu/ext-LibAtrac9.git (from Kyty upstream 16a7fe6) + upstream 946e05a9212976626a9f5e52f29c0a7202871f29 (MIT, Prevent bitstream overruns) (2026-12-15); local change: C/src/bit_allocation.c caps PrecisionsFine at 15 (ATRAC9 stores at most 16 bits per fine coefficient, as ffmpeg/vgmstream; KytyPS5 #2828) (2026-12-15)
 3rdparty/nlohmann_json https://github.com/nlohmann/json.git (from Kyty upstream 16a7fe6)
 3rdparty/imgui https://github.com/ocornut/imgui.git (from Kyty upstream 16a7fe6)
 3rdparty/libadrenotools https://github.com/bylaws/libadrenotools.git 8fae8ce254dfc1344527e05301e43f37dea2df80 (BSD-2-Clause; lib/linkernsbypass aa3975893d83ef1bc84c321ec60c65fbf1287887)
