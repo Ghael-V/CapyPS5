@@ -1630,6 +1630,38 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		if (requested.type != cached.info.type) {
 			return {merged_id};
 		}
+		// A view has the extent of its image, and the shader sees it in size queries, normalized
+		// coordinates and edge clamping. Saros binds its bloom chain at 808x456 once and at
+		// 800x456 later: the narrower texture read texels the game never wrote (Inf/NaN for the
+		// rest of the session). A texture or storage request with another extent gets an image
+		// of its own; the cached contents go through guest memory. Render targets keep the cached
+		// image (they draw into a part of it), as do images this draw already binds and images
+		// whose guest bytes may have changed since the GPU wrote them.
+		// `setprop debug.capy.texture_own_extent 0` keeps the view of the cached image.
+		static Common::DebugFlags::CachedValue own_extent("debug.capy.texture_own_extent", 1);
+		const bool other_extent =
+		    requested.extent != cached.info.extent && compatible_format &&
+		    requested.resources == cached.info.resources &&
+		    (requested.IsVolume() || requested.data.size == cached.info.data.size);
+		if (own_extent.Get() != 0 && !merged_id && other_extent && !cached.binding.is_bound &&
+		    !cached.binding.is_target && !(cached.IsGpuModified() && cached.IsMaybeCpuDirty()) &&
+		    (binding == BindingType::Texture || binding == BindingType::Storage) &&
+		    CanDownload(cached)) {
+			Common::DebugFlags::NoteOnce("CapyPS5-Tex", requested.data.address ^ 0x657874656e74ull,
+			                             "texture 0x%llx %ux%ux%u over a %ux%ux%u image: own image",
+			                             static_cast<unsigned long long>(requested.data.address),
+			                             requested.extent.width, requested.extent.height,
+			                             requested.extent.depth, cached.info.extent.width,
+			                             cached.info.extent.height, cached.info.extent.depth);
+			// A guest write to an edge page shared with other data marks the image CPU-dirty, so
+			// it is kept rather than overwritten by the image's GPU bytes.
+			MarkDirtyIfEdgesModified(cached);
+			if (cached.SafeToDownload() && !cached.info.HasStencil()) {
+				(void)PublishToBuffer(cached);
+			}
+			FreeImage(cached_id);
+			return {};
+		}
 		if (requested.pixel_format != cached.info.pixel_format ||
 		    requested.data.size <= cached.info.data.size) {
 			const auto result_id = merged_id ? merged_id : cached_id;
