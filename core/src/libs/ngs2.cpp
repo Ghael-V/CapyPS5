@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 CapyPS5 Project
 // SPDX-FileCopyrightText: Copyright KytyPS5 contributors; based on Kyty, Copyright (c) 2021 InoriRus (MIT)
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emu Project (VAG decoder, GPL-2.0-or-later)
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "libs/ngs2.h"
@@ -96,7 +97,23 @@ constexpr int32_t NGS2_ERROR_INVALID_WAVEFORM_FORMAT =
 constexpr int32_t NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT =
     static_cast<int32_t>(0x804a8432u);
 
-constexpr uint32_t NGS2_WAVEFORM_TYPE_ATRAC9 = 0x40;
+constexpr uint32_t NGS2_WAVEFORM_TYPE_VAG        = 0x20;
+constexpr uint32_t NGS2_WAVEFORM_TYPE_HEVAG      = 0x21;
+constexpr uint32_t NGS2_WAVEFORM_TYPE_ATRAC9     = 0x40;
+constexpr uint32_t NGS2_WAVEFORM_TYPE_ATRAC9_ALT = 0x42;
+
+// 0x42 is decoded as ATRAC9 like 0x40.
+[[nodiscard]] static bool Ngs2IsAtrac9(uint32_t type) {
+	return type == NGS2_WAVEFORM_TYPE_ATRAC9 || type == NGS2_WAVEFORM_TYPE_ATRAC9_ALT;
+}
+
+[[nodiscard]] static bool Ngs2IsVag(uint32_t type) {
+	return type == NGS2_WAVEFORM_TYPE_VAG || type == NGS2_WAVEFORM_TYPE_HEVAG;
+}
+
+// A VAG frame holds 28 samples of one channel in 16 bytes; the channels' frames follow each other.
+constexpr uint32_t NGS2_VAG_FRAME_BYTES   = 16;
+constexpr uint32_t NGS2_VAG_FRAME_SAMPLES = 28;
 
 struct Ngs2SystemOption {
 	size_t    size                     = 0;
@@ -922,6 +939,8 @@ struct Ngs2VoiceInternal {
 	uint32_t                            skip_remaining     = 0;
 	const uint8_t*                      waveform_end       = nullptr;
 	std::vector<Ngs2SamplerFilter>      filters;
+	// The last two decoded samples of each channel of a VAG waveform, for its predictor.
+	std::vector<std::array<int32_t, 2>> vag_history;
 
 	const uint8_t* WaveformData() const {
 		return blocks.empty() ? waveform_end : blocks.front().data + blocks.front().data_cursor;
@@ -984,6 +1003,7 @@ struct Ngs2VoiceInternal {
 		frame_cursor       = 0;
 		frame_samples      = 0;
 		waveform_end       = nullptr;
+		std::ranges::fill(vag_history, std::array<int32_t, 2> {});
 	}
 
 	// Setup and every PLAY start the resampler at phase 0 with 4 zero samples of history.
@@ -1015,11 +1035,12 @@ struct Ngs2VoiceInternal {
 		decoded_bytes   = 0;
 		decoder.reset();
 		decoded_frame.clear();
+		vag_history.assign(channels, std::array<int32_t, 2> {});
 		accepts_blocks = true;
 		if (deferred) {
 			return;
 		}
-		if (format.waveform_type == NGS2_WAVEFORM_TYPE_ATRAC9) {
+		if (Ngs2IsAtrac9(format.waveform_type)) {
 			decoder = std::make_unique<Ajm::AjmAt9Decoder>(channels, format.sample_rate,
 			                                               Ajm::AjmSampleEncoding::Float, 0);
 			const std::array<uint8_t, ATRAC9_CONFIG_DATA_SIZE> config = {
@@ -1036,7 +1057,17 @@ struct Ngs2VoiceInternal {
 			EXIT_NOT_IMPLEMENTED(info.frame_samples > std::numeric_limits<uint16_t>::max());
 			decoded_frame.resize(info.frame_samples * channels);
 			compressed_input.reserve(info.super_frame_size);
-		} else {
+		} else if (format.waveform_type == NGS2_WAVEFORM_TYPE_HEVAG) {
+			// HEVAG's extended predictors are not decoded: the voice plays silence for its
+			// frames.
+			static std::atomic_bool warned {false};
+			if (!warned.exchange(true)) {
+				Common::DebugFlags::NoteOnce("CapyPS5-Ngs2", 0x4e475332'48455641ull,
+				                             "HEVAG waveforms are not decoded and play as silence");
+				Log::WriteToConsoleAndLog(
+				    "warning: NGS2 HEVAG waveforms are not decoded and play as silence\n");
+			}
+		} else if (format.waveform_type != NGS2_WAVEFORM_TYPE_VAG) {
 			EXIT_NOT_IMPLEMENTED(Ngs2PcmSampleBytes(format.waveform_type) == 0);
 		}
 	}
@@ -1118,6 +1149,7 @@ struct Ngs2VoiceInternal {
 				for (auto& filter: filters) {
 					std::ranges::fill(filter.history, std::array<float, 4> {});
 				}
+				std::ranges::fill(vag_history, std::array<int32_t, 2> {});
 				if (mastering != nullptr) {
 					mastering->previous_inputs = 0;
 					mastering->lfe[0].history  = {};
@@ -2224,14 +2256,53 @@ static int Ngs2GatherFrame(const Ngs2VoiceInternal& voice, uint32_t size, uint8_
 static void Ngs2EnterBlock(Ngs2VoiceInternal& voice) {
 	auto& block = voice.blocks.front();
 	if (!Ngs2IsDataOnly(block.info) && block.data_cursor == 0) {
-		// PCM plays the skip prefix; the decoder drops it.
+		// PCM plays the skip prefix; the decoders (ATRAC9, VAG) drop it.
+		const bool decodes = voice.decoder != nullptr || Ngs2IsVag(voice.waveform_type);
 		voice.duration_remaining =
-		    block.info.num_samples + (voice.decoder == nullptr ? block.info.num_skip_samples : 0);
+		    block.info.num_samples + (decodes ? 0 : block.info.num_skip_samples);
 		voice.skip_remaining = block.info.num_skip_samples;
 	}
 	if (voice.duration_remaining == 0) {
 		block.info.num_repeats = 0;
 	}
+}
+
+// Decodes one VAG (PS ADPCM) frame of every channel into NGS2_VAG_FRAME_SAMPLES interleaved
+// samples; true at the end flag 0x07. Each channel's 16 bytes hold the shift and predictor, the
+// flags and 28 4-bit samples. HEVAG's extended predictors are not decoded: it gives silence.
+// Adapted from shadPS4's DecodeVagChunk (shadPS4 Emu Project, GPL-2.0-or-later).
+static bool Ngs2DecodeVagFrame(Ngs2VoiceInternal& voice, const uint8_t* data, float* out) {
+	static constexpr std::array<std::array<int32_t, 2>, 5> FILTERS {
+	    {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}}};
+	const auto channels = voice.channels;
+	bool       end      = false;
+	for (uint32_t ch = 0; ch < channels; ++ch) {
+		const uint8_t* frame = data + size_t(ch) * NGS2_VAG_FRAME_BYTES;
+		end |= frame[1] == 0x07;
+		if (voice.waveform_type == NGS2_WAVEFORM_TYPE_HEVAG) {
+			for (uint32_t i = 0; i < NGS2_VAG_FRAME_SAMPLES; ++i) {
+				out[size_t(i) * channels + ch] = 0.0f;
+			}
+			continue;
+		}
+		uint32_t shift = frame[0] & 0x0fu;
+		if (shift > 12) {
+			shift = 9;
+		}
+		const auto& filter  = FILTERS[std::min<uint32_t>(frame[0] >> 4u, 4)];
+		auto&       history = voice.vag_history[ch];
+		for (uint32_t i = 0; i < NGS2_VAG_FRAME_SAMPLES; ++i) {
+			const uint8_t raw       = (frame[2 + i / 2] >> ((i & 1u) * 4u)) & 0x0fu;
+			const int32_t nibble    = static_cast<int32_t>(static_cast<int8_t>(raw << 4)) >> 4;
+			const int32_t shifted   = (nibble * (1 << 12)) >> shift;
+			const int32_t predicted = (history[0] * filter[0] + history[1] * filter[1] + 32) >> 6;
+			const int32_t sample    = std::clamp(shifted + predicted, -32768, 32767);
+			history[1]              = history[0];
+			history[0]              = sample;
+			out[size_t(i) * channels + ch] = static_cast<float>(sample) / 32768.0f;
+		}
+	}
+	return end;
 }
 
 // Decodes the next frame of the front blocks into decoded_frame and frame_samples, which the
@@ -2247,6 +2318,70 @@ static bool Ngs2DecodeFrame(Ngs2VoiceInternal& voice) {
 			continue;
 		}
 		auto& block = voice.blocks.front();
+		if (Ngs2IsVag(voice.waveform_type)) {
+			const auto     frame_bytes = size_t(NGS2_VAG_FRAME_BYTES) * voice.channels;
+			const auto     left        = block.info.data_size - block.data_cursor;
+			const uint8_t* data        = block.data + block.data_cursor;
+			std::vector<uint8_t> straddle;
+			if (left == 0 || (left < frame_bytes && Ngs2LoopsAgain(block))) {
+				// A repeating block's partial last frame is dropped; a block without a whole
+				// frame does not repeat.
+				if (block.data_cursor == 0) {
+					block.info.num_repeats = 0;
+				}
+				if (!Ngs2FinishBlock(voice)) {
+					return false;
+				}
+				continue;
+			}
+			if (left < frame_bytes) {
+				// A frame that straddles the block's end continues in the following blocks; the
+				// voice starves until they are queued.
+				straddle.resize(frame_bytes);
+				const int gathered =
+				    Ngs2GatherFrame(voice, static_cast<uint32_t>(frame_bytes), straddle.data());
+				voice.incomplete_frame |= gathered == NGS2_ERROR_INCOMPLETE_WAVEFORM_DATA;
+				if (gathered != static_cast<int>(frame_bytes)) {
+					return false;
+				}
+				data = straddle.data();
+			}
+			frame.resize(size_t(NGS2_VAG_FRAME_SAMPLES) * voice.channels);
+			const bool end = Ngs2DecodeVagFrame(voice, data, frame.data());
+			// The skip prefix is dropped, as the ATRAC9 decoder drops it.
+			const auto skipped = std::min(voice.skip_remaining, NGS2_VAG_FRAME_SAMPLES);
+			const auto count   = std::min(NGS2_VAG_FRAME_SAMPLES - skipped, voice.duration_remaining);
+			if (skipped != 0) {
+				std::copy(frame.begin() + size_t(skipped) * voice.channels, frame.end(), frame.begin());
+			}
+			voice.skip_remaining -= skipped;
+			// The end flag ends the block's samples.
+			voice.duration_remaining = end ? 0 : voice.duration_remaining - count;
+			voice.decoded_bytes += frame_bytes;
+			voice.decoded_samples += count;
+			voice.frame_samples = count;
+			// The frame's bytes are consumed across the blocks they came from.
+			for (auto consumed = frame_bytes;;) {
+				auto&      front = voice.blocks.front();
+				const auto bytes = std::min(consumed, front.info.data_size - front.data_cursor);
+				front.data_cursor += bytes;
+				consumed -= bytes;
+				if (voice.duration_remaining == 0 || front.data_cursor == front.info.data_size) {
+					if (!Ngs2FinishBlock(voice)) {
+						return false;
+					}
+				}
+				if (consumed == 0 || voice.blocks.empty()) {
+					break;
+				}
+				// The finished block's successor holds the frame's other bytes.
+				Ngs2EnterBlock(voice);
+			}
+			if (count != 0) {
+				return true;
+			}
+			continue;
+		}
 		if (voice.decoder == nullptr) {
 			// PCM has no encoded frame size, so stage at most one system grain.
 			const auto  quantum     = std::max(voice.rack->ngs->option.num_grain_samples, 1u);
