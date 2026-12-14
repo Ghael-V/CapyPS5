@@ -294,6 +294,14 @@ uint32_t EmitCompositeExtractU32x2(EmitterState& state, uint32_t arg0, IR::Value
 	return EmitNative<spv::OpCompositeExtract, IR::Type::U32>(state, arg0, arg1.U32());
 }
 
+uint32_t EmitPackSnorm2x16(EmitterState& state, uint32_t arg0) {
+	const auto type   = TypeF32Vector(state, 2);
+	const auto is_nan = Unary(state, spv::OpIsNan, TypeBoolVector(state, 2), arg0);
+	const auto zero   = state.builder.Constant(spv::OpConstantNull, type);
+	return EmitExt(state, TypeU32(state), GLSLstd450PackSnorm2x16,
+	               {Select(state, type, is_nan, zero, arg0)});
+}
+
 uint32_t EmitPackFloat2x16Rtz(EmitterState& state, uint32_t arg0, uint32_t arg1) {
 	if (!ExactDenormEmulation()) {
 		// Native packing rounds to nearest instead of toward zero (at most one F16 ulp apart).
