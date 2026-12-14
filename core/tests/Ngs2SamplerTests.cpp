@@ -138,6 +138,7 @@ void TestAtrac9Vibration() {
 		for (int frame = 0; frame < 4; ++frame) {
 			int used = 0;
 			Check(Atrac9DecodeF32(reference.get(), encoded.data() + offset,
+			                       static_cast<int>(encoded.size() - offset),
 			                       expected.data() + frame * 256 * channels, &used, 0) == 0 &&
 			          used == channels * ATRAC9_MONO_BLOCK.size(),
 			      "ATRAC9 reference decoding failed");
