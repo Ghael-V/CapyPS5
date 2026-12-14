@@ -2080,7 +2080,12 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		}
 		std::vector<uint8_t> bytes(slice_size);
 		if (!LibKernel::Memory::TryReadBacking(address, bytes.data(), bytes.size())) {
-			EXIT("TextureCache: failed to read color metadata slice\n");
+			// Only part of the slice is mapped: a fast clear cannot cover it, so the contents stand.
+			Common::DebugFlags::NoteOnce("CapyPS5-Meta", (address >> 12u) ^ 0x70617274ull,
+			                             "color metadata slice 0x%llx size=%llu is partly mapped: no fast clear",
+			                             static_cast<unsigned long long>(address),
+			                             static_cast<unsigned long long>(slice_size));
+			continue;
 		}
 		if (!std::all_of(bytes.begin(), bytes.end(), [code](uint8_t byte) { return byte == code; })) {
 			continue;
