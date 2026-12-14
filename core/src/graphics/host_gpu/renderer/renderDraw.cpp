@@ -67,8 +67,14 @@
 
 namespace Libs::Graphics {
 
-std::pair<int32_t, uint32_t> ResolveDrawOffsets(uint32_t index_offset,
-	                                           const ShaderVertexInputInfo& vs_input_info) {
+bool FetchOffsetsCountedOnce(const ShaderVertexInputInfo& vs_input_info) {
+	return vs_input_info.fetch_embedded && vs_input_info.stage &&
+	       vs_input_info.stage.program->info.fetch_offsets_once;
+}
+
+std::pair<int32_t, uint32_t> ResolveDrawOffsets(uint32_t                     index_offset,
+                                                const ShaderVertexInputInfo& vs_input_info,
+                                                int32_t first_vertex, uint32_t first_instance) {
 	auto     vertex_offset   = static_cast<int32_t>(index_offset);
 	uint32_t instance_offset = 0;
 	if (!vs_input_info.fetch_embedded) {
@@ -78,6 +84,24 @@ std::pair<int32_t, uint32_t> ResolveDrawOffsets(uint32_t index_offset,
 	EXIT_IF(!vs_input_info.stage);
 	const auto& program   = *vs_input_info.stage.program;
 	const auto& resources = *vs_input_info.stage.resources;
+	if (program.info.fetch_offsets_once) {
+		// The prolog took the recognized offset SGPRs off the index VGPRs (Translate.cpp), so
+		// the draw adds them to GE_INDX_OFFSET. A rewritten fetch without such an SGPR takes the
+		// indirect packet's offsets instead (KytyPS5 pull request #2829).
+		const auto rewritten =
+		    std::ranges::any_of(program.info.vertex_fetch_components,
+		                        [](uint8_t components) { return components != 0; });
+		const auto fetch_offset = [&](int32_t sgpr, uint32_t first) {
+			const auto index = static_cast<uint32_t>(sgpr) - program.user_data_base;
+			return index < resources.user_data.size() ? resources.user_data[index]
+			       : rewritten                        ? first
+			                                          : 0u;
+		};
+		return {static_cast<int32_t>(index_offset +
+		                             fetch_offset(program.info.vertex_offset_sgpr,
+		                                          static_cast<uint32_t>(first_vertex))),
+		        fetch_offset(program.info.instance_offset_sgpr, first_instance)};
+	}
 	if (index_offset == 0 &&
 	    program.info.vertex_offset_sgpr >= static_cast<int32_t>(program.user_data_base)) {
 		const auto index =
@@ -2557,15 +2581,22 @@ void RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 	                     args.index_addr);
 
 	const bool indirect = args.offset_source == DrawOffsetSource::IndirectArgs;
-	const auto [vertex_offset, instance_offset] =
-	    indirect ? std::pair<int32_t, uint32_t> {0, args.first_instance}
-	             : ResolveDrawOffsets(ucfg.GetIndexOffset(), state.vertex_info[0]);
-
 	DrawEmitInfo emit {};
-	// Native fetches consume the patched SGPRs; rewritten fetches need Vulkan offsets.
-	const bool native_indirect = indirect && !state.vertex_info[0].fetch_embedded;
-	emit.vertex_offset  = native_indirect ? 0 : vertex_offset + args.base_vertex;
-	emit.first_instance = native_indirect ? 0 : instance_offset;
+	if (args.indirect_args == 0 && FetchOffsetsCountedOnce(state.vertex_info[0])) {
+		const auto [vertex_offset, instance_offset] =
+		    ResolveDrawOffsets(indirect ? 0u : ucfg.GetIndexOffset(), state.vertex_info[0],
+		                       args.base_vertex, args.first_instance);
+		emit.vertex_offset  = vertex_offset;
+		emit.first_instance = instance_offset;
+	} else {
+		const auto [vertex_offset, instance_offset] =
+		    indirect ? std::pair<int32_t, uint32_t> {0, args.first_instance}
+		             : ResolveDrawOffsets(ucfg.GetIndexOffset(), state.vertex_info[0]);
+		// Native fetches consume the patched SGPRs; rewritten fetches need Vulkan offsets.
+		const bool native_indirect = indirect && !state.vertex_info[0].fetch_embedded;
+		emit.vertex_offset  = native_indirect ? 0 : vertex_offset + args.base_vertex;
+		emit.first_instance = native_indirect ? 0 : instance_offset;
+	}
 	emit.indirect_args   = args.indirect_args;
 	emit.indirect_count  = args.indirect_count;
 	emit.indirect_stride = args.indirect_stride;
@@ -2654,14 +2685,22 @@ void RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 	LogDrawStateIfNeeded(buffer, draw, state, 0, nullptr);
 
 	const bool indirect = args.offset_source == DrawOffsetSource::IndirectArgs;
-	const auto [vertex_offset, instance_offset] =
-	    indirect ? std::pair<int32_t, uint32_t> {0, args.first_instance}
-	             : ResolveDrawOffsets(ucfg.GetIndexOffset(), state.vertex_info[0]);
 	DrawEmitInfo emit {};
-	const bool native_indirect = indirect && !state.vertex_info[0].fetch_embedded;
-	emit.first_vertex = native_indirect ? 0 :
-	    static_cast<uint32_t>(vertex_offset + static_cast<int32_t>(args.first_vertex));
-	emit.first_instance = native_indirect ? 0 : instance_offset;
+	if (args.indirect_args == 0 && FetchOffsetsCountedOnce(state.vertex_info[0])) {
+		const auto [vertex_offset, instance_offset] =
+		    ResolveDrawOffsets(indirect ? 0u : ucfg.GetIndexOffset(), state.vertex_info[0],
+		                       static_cast<int32_t>(args.first_vertex), args.first_instance);
+		emit.first_vertex   = static_cast<uint32_t>(vertex_offset);
+		emit.first_instance = instance_offset;
+	} else {
+		const auto [vertex_offset, instance_offset] =
+		    indirect ? std::pair<int32_t, uint32_t> {0, args.first_instance}
+		             : ResolveDrawOffsets(ucfg.GetIndexOffset(), state.vertex_info[0]);
+		const bool native_indirect = indirect && !state.vertex_info[0].fetch_embedded;
+		emit.first_vertex = native_indirect ? 0 :
+		    static_cast<uint32_t>(vertex_offset + static_cast<int32_t>(args.first_vertex));
+		emit.first_instance = native_indirect ? 0 : instance_offset;
+	}
 	emit.indirect_args   = args.indirect_args;
 	emit.indirect_count  = args.indirect_count;
 	emit.indirect_stride = args.indirect_stride;

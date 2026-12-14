@@ -1092,6 +1092,16 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 	if (options.embedded_fetch != nullptr) {
 		result.info.vertex_offset_sgpr   = options.embedded_fetch->vertex_offset_sgpr;
 		result.info.instance_offset_sgpr = options.embedded_fetch->instance_offset_sgpr;
+		// `debug.capy.fetch_offset_once 0`: the index VGPRs keep the offsets the Vulkan draw adds.
+		// Only the prologs below that seed VertexIndex/InstanceIndex take them off (not mesh
+		// emulation, PS4 or GPU-indirect vertex shaders).
+		static Common::DebugFlags::CachedValue fetch_offset_once("debug.capy.fetch_offset_once", 1);
+		const auto* vs_info = options.input_info.vertex;
+		result.info.fetch_offsets_once =
+		    fetch_offset_once.Get() != 0 && vs_info != nullptr &&
+		    (options.stage == ShaderType::Local ||
+		     (options.stage == ShaderType::Vertex && !vs_info->gfx7_vs &&
+		      vs_info->indirect_vertex_sgpr == UINT32_MAX));
 	}
 
 	LaneSpills lane_spills;
@@ -1186,6 +1196,14 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 			return IR::U32(
 			    entry_ir.Emit(IR::ValueOpcode::GetBuiltin,
 			                  {IR::Value(static_cast<uint32_t>(kind)), IR::Value(component)}));
+		};
+		// A rewritten fetch's Vulkan draw adds the recognized offset SGPRs to the index, and the
+		// guest prolog adds them again: seed the index without them, as the hardware does.
+		const auto index_before_prolog = [&](IR::U32 index, int32_t offset_sgpr) {
+			return offset_sgpr < 0 || !result.info.fetch_offsets_once
+			           ? index
+			           : entry_ir.ISub(
+			                 index, entry_ir.GetUserData(static_cast<IR::ScalarReg>(offset_sgpr)));
 		};
 		for (uint32_t index = 0; index < options.user_data_count; index++) {
 			const auto reg = static_cast<IR::ScalarReg>(options.user_data_base + index);
@@ -1380,10 +1398,12 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 		} else if (options.stage == ShaderType::Local) {
 			entry_ir.SetScalarReg(static_cast<IR::ScalarReg>(3), active_lane_count());
 			entry_ir.SetVectorReg(static_cast<IR::VectorReg>(2),
-			                      builtin(IR::StageInputKind::VertexIndex));
+			                      index_before_prolog(builtin(IR::StageInputKind::VertexIndex),
+			                                          result.info.vertex_offset_sgpr));
 			entry_ir.SetVectorReg(static_cast<IR::VectorReg>(3), IR::U32(IR::Value(0u)));
 			entry_ir.SetVectorReg(static_cast<IR::VectorReg>(5),
-			                      builtin(IR::StageInputKind::InstanceIndex));
+			                      index_before_prolog(builtin(IR::StageInputKind::InstanceIndex),
+			                                          result.info.instance_offset_sgpr));
 		} else if (options.stage == ShaderType::TessellationControl) {
 			const auto& tess = options.input_info.vertex->tess;
 			entry_ir.SetScalarReg(
@@ -1516,6 +1536,9 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 					vertex_index   = entry_ir.ISub(vertex_index, base_vertex);
 					instance_index = entry_ir.ISub(instance_index, base_instance);
 				}
+			} else {
+				vertex_index   = index_before_prolog(vertex_index, result.info.vertex_offset_sgpr);
+				instance_index = index_before_prolog(instance_index, result.info.instance_offset_sgpr);
 			}
 			entry_ir.SetVectorReg(static_cast<IR::VectorReg>(5), vertex_index);
 			entry_ir.SetVectorReg(static_cast<IR::VectorReg>(8), instance_index);
