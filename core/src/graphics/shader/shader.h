@@ -200,6 +200,9 @@ struct ShaderVertexInputInfo {
 	uint32_t                pa_cl_vs_out_cntl    = 0;
 	// PA_CL_CLIP_CNTL.UCP_ENA; set only on the last pre-rasterization stage.
 	uint32_t                user_clip_planes     = 0;
+	// A rect-list draw: the generated TCS/TES (rectListShader.cpp) read gl_Layer and
+	// gl_ViewportIndex from the vertex shader at free locations and write the built-ins themselves.
+	bool                    rect_list_builtins   = false;
 	ShaderClipSpaceTransform clip_space;
 	ShaderMeshInputInfo      mesh;
 	ShaderTessellationInputInfo tess;

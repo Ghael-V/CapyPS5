@@ -1404,6 +1404,14 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		}
 	}
 	auto&       last_stage   = vertex_info[tess_active ? 2u : 0u];
+	// Rect lists draw through generated TCS/TES stages: a vertex shader that writes gl_Layer or
+	// gl_ViewportIndex (VS_OUT_MISC_VEC_ENA with USE_VTX_RENDER_TARGET_INDX/VIEWPORT_INDX) hands
+	// them to those stages at a location instead (rectListShader.cpp).
+	if (!mesh_active && !tess_active && Prospero::IsRectList(user_config.GetPrimType()) &&
+	    (last_stage.pa_cl_vs_out_cntl & (1u << 21u)) != 0 &&
+	    (last_stage.pa_cl_vs_out_cntl & ((1u << 18u) | (1u << 19u))) != 0) {
+		last_stage.rect_list_builtins = true;
+	}
 	const auto& clip_control = context.GetClipControl();
 	if (clip_control.clip_disable) {
 		const auto& viewport = context.GetScreenViewport().viewports[0];

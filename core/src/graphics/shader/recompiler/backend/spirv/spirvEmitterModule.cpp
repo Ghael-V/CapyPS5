@@ -5,6 +5,7 @@
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h"
 #include "common/debugFlags.h"
 #include "graphics/shader/recompiler/HostFeatures.h"
+#include "graphics/shader/rectListShader.h"
 
 #include <algorithm>
 #include <bit>
@@ -662,6 +663,23 @@ void DefineOutputs(EmitterState& state) {
 		}
 		return variable;
 	};
+	// Rect-list draws: the generated TCS reads these at a location and the TES writes the built-in.
+	const auto rect_list = state.program.stage == ShaderType::Vertex &&
+	                               state.input_info.vertex != nullptr &&
+	                               state.input_info.vertex->rect_list_builtins
+	                           ? GetRectListBuiltinLocations(state.program.info)
+	                           : RectListBuiltinLocations {};
+	const auto BuiltInOrLocated = [&](uint32_t& variable, const char* name, spv::BuiltIn builtin,
+	                                  uint32_t location) {
+		if (location == UINT32_MAX) {
+			return BuiltIn(variable, TypeU32(state), name, builtin);
+		}
+		if (variable == 0) {
+			variable = DefineInterfaceVariable(state, TypeU32(state), spv::StorageClassOutput, name);
+			state.builder.AddAnnotation(spv::OpDecorate, variable, spv::DecorationLocation, location);
+		}
+		return variable;
+	};
 	for (auto& binding: state.outputs) {
 		switch (binding.kind) {
 			case IR::StageOutputKind::Position:
@@ -688,12 +706,13 @@ void DefineOutputs(EmitterState& state) {
 				            "gl_CullDistance", spv::BuiltInCullDistance);
 				break;
 			case IR::StageOutputKind::Layer:
-				binding.variable_id =
-				    BuiltIn(state.layer_variable, TypeU32(state), "gl_Layer", spv::BuiltInLayer);
+				binding.variable_id = BuiltInOrLocated(state.layer_variable, "gl_Layer",
+				                                       spv::BuiltInLayer, rect_list.layer);
 				break;
 			case IR::StageOutputKind::ViewportIndex:
-				binding.variable_id = BuiltIn(state.viewport_index_variable, TypeU32(state),
-				                              "gl_ViewportIndex", spv::BuiltInViewportIndex);
+				binding.variable_id =
+				    BuiltInOrLocated(state.viewport_index_variable, "gl_ViewportIndex",
+				                     spv::BuiltInViewportIndex, rect_list.viewport_index);
 				break;
 			case IR::StageOutputKind::Depth:
 				binding.variable_id = BuiltIn(state.depth_variable, TypeF32(state), "gl_FragDepth",
