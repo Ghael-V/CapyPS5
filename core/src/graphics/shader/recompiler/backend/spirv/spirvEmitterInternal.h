@@ -175,6 +175,9 @@ struct EmitterState {
 	uint32_t                   pixel_valid_mask_variable             = 0;
 	// Loop iterations left to this invocation (debug.capy.loop_cap); 0 when unbounded.
 	uint32_t                   loop_budget_variable                  = 0;
+	// Private bool: this guest wave ended (s_endpgm) but stays for the workgroup's later barriers
+	// with its writes masked (debug.capy.ended_wave_barrier); 0 when the program has no such exit.
+	uint32_t                   ended_wave_variable                   = 0;
 	uint32_t                   subgroup_local_invocation_id_variable = 0;
 	uint32_t                   helper_invocation_variable            = 0;
 	uint32_t                   per_vertex_variable                   = 0;

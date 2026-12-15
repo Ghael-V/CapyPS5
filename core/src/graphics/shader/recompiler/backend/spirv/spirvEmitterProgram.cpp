@@ -265,6 +265,139 @@ const IR::Block* LoopBudgetBlock(const IR::Block* header) {
 	return body;
 }
 
+// Guest compute waves that branch to S_ENDPGM while the other waves of their workgroup go on to
+// S_BARRIER: as a plain early return, the later OpControlBarrier is reached by only some
+// invocations of the workgroup, which Vulkan leaves undefined (Intel's driver loses the device,
+// as Adreno may). Such a wave instead sets a per-invocation flag and runs the rest of the program
+// with its guest writes masked, so every invocation reaches each barrier. Only an exit that is
+// the merge of the branch's selection is handled, and only when every path from the branch to it
+// passes through each barrier block with no loop between them; other exits still leave early.
+// Adapted from AnyPS5 (AnyPS5 contributors). `setprop debug.capy.ended_wave_barrier 0` (read
+// when shaders compile) restores the early return.
+bool WritesGuestState(IR::ValueOpcode opcode) {
+	switch (opcode) {
+		case IR::ValueOpcode::Reference:
+		case IR::ValueOpcode::ReferenceU32:
+		case IR::ValueOpcode::Barrier:
+		case IR::ValueOpcode::StoreCompletion:
+		case IR::ValueOpcode::MeshAllocate:
+		case IR::ValueOpcode::SetAttribute:
+		case IR::ValueOpcode::SetTessellationAttribute:
+		case IR::ValueOpcode::OrderedCountAcquire:
+		case IR::ValueOpcode::OrderedCountRelease: return false;
+		default: return IR::HasSideEffects(opcode);
+	}
+}
+
+bool HasBarrier(const IR::Block* block) {
+	for (const auto& inst: *block) {
+		if (inst.GetOpcode() == IR::ValueOpcode::Barrier) return true;
+	}
+	return false;
+}
+
+// The block returns: a Return terminator, or a branch the structured emitter turns into one.
+bool LeavesProgram(const IR::Block* block) {
+	const auto& term = block->terminator;
+	switch (term.kind) {
+		case CFG::TerminatorKind::Branch: return term.true_block == nullptr;
+		case CFG::TerminatorKind::ConditionalBranch:
+			return term.true_block == nullptr || term.false_block == nullptr;
+		case CFG::TerminatorKind::IndirectBranch: return false;
+		default: return true;
+	}
+}
+
+bool EndsProgram(const IR::Block* block) {
+	if (block->terminator.kind != CFG::TerminatorKind::Return) return false;
+	for (const auto& inst: *block) {
+		if (inst.GetOpcode() == IR::ValueOpcode::Barrier || WritesGuestState(inst.GetOpcode())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Whether a path from start reaches stop, or returns, without passing through avoid.
+bool LeavesAvoiding(const IR::Block* start, const IR::Block* stop, const IR::Block* avoid) {
+	std::vector<const IR::Block*>        pending {start};
+	std::unordered_set<const IR::Block*> visited;
+	while (!pending.empty()) {
+		const auto* block = pending.back();
+		pending.pop_back();
+		if (block == avoid || !visited.insert(block).second) continue;
+		if (block == stop || LeavesProgram(block)) return true;
+		for (const auto* next: block->ImmSuccessors()) {
+			if (next != nullptr) pending.push_back(next);
+		}
+	}
+	return false;
+}
+
+bool EveryPathMeetsBarriersBefore(const IR::Block* start, const IR::Block* stop) {
+	std::vector<const IR::Block*>        pending {start};
+	std::unordered_set<const IR::Block*> visited;
+	std::vector<const IR::Block*>        barriers;
+	while (!pending.empty()) {
+		const auto* block = pending.back();
+		pending.pop_back();
+		if (block == stop || !visited.insert(block).second) continue;
+		if (block->terminator.loop_header ||
+		    block->terminator.kind == CFG::TerminatorKind::IndirectBranch) {
+			return false;
+		}
+		if (HasBarrier(block)) barriers.push_back(block);
+		for (const auto* next: block->ImmSuccessors()) {
+			if (next != nullptr) pending.push_back(next);
+		}
+	}
+	return !barriers.empty() && std::ranges::none_of(barriers, [&](const IR::Block* barrier) {
+		return LeavesAvoiding(start, stop, barrier);
+	});
+}
+
+bool KeepsEndedWave(const IR::Block* block) {
+	const auto& term = block->terminator;
+	if (term.kind != CFG::TerminatorKind::ConditionalBranch || term.loop_header ||
+	    term.merge_block == nullptr || term.true_block == nullptr || term.false_block == nullptr ||
+	    term.true_block == term.false_block || block->Condition().IsEmpty()) {
+		return false;
+	}
+	const bool true_ends = term.true_block == term.merge_block;
+	if (true_ends == (term.false_block == term.merge_block) || !EndsProgram(term.merge_block)) {
+		return false;
+	}
+	return EveryPathMeetsBarriersBefore(true_ends ? term.false_block : term.true_block,
+	                                    term.merge_block);
+}
+
+bool EndedWavesMayStay(const EmitterState& state) {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.ended_wave_barrier", 1);
+	const auto& program = state.program;
+	const auto* workgroup = ShaderWorkgroupInput(program.stage, state.input_info);
+	if (enabled.Get() == 0 || program.stage != ShaderType::Compute || workgroup == nullptr ||
+	    program.dispatcher_fallback || program.info.ordered_count) {
+		return false;
+	}
+	const auto threads = std::max(workgroup->threads_num[0], 1u) *
+	                     std::max(workgroup->threads_num[1], 1u) *
+	                     std::max(workgroup->threads_num[2], 1u);
+	if (threads <= program.wave_size) return false;
+	bool kept = false;
+	for (const auto* block: program.blocks) {
+		for (const auto& inst: *block) {
+			// A masked write that returns a value merges it with zero (EmitUnlessWaveEnded).
+			const auto type = inst.GetType();
+			if (WritesGuestState(inst.GetOpcode()) && type != IR::Type::Void &&
+			    type != IR::Type::U32 && type != IR::Type::U64) {
+				return false;
+			}
+		}
+		kept = kept || KeepsEndedWave(block);
+	}
+	return kept;
+}
+
 void EmitStructuredTerminator(ValueEmitContext& ctx, const IR::Block* block) {
 	const auto& term       = block->terminator;
 	const auto  emit_merge = [&]() {
@@ -301,6 +434,22 @@ void EmitStructuredTerminator(ValueEmitContext& ctx, const IR::Block* block) {
 				return;
 			}
 			const auto condition = ctx.Def(block->Condition());
+			if (ctx.state.ended_wave_variable != 0 && KeepsEndedWave(block)) {
+				// The wave that leaves records it and takes the body with everyone else.
+				auto&      state     = ctx.state;
+				const bool true_ends = true_block == term.merge_block;
+				const auto leaves =
+				    true_ends ? condition : Unary(state, spv::OpLogicalNot, TypeBool(state), condition);
+				const auto ended = state.builder.AllocateId();
+				state.builder.AddFunction(spv::OpLoad, TypeBool(state), ended, state.ended_wave_variable);
+				state.builder.AddFunction(spv::OpStore, state.ended_wave_variable,
+				                          Binary(state, spv::OpLogicalOr, TypeBool(state), ended, leaves));
+				emit_merge();
+				state.builder.AddFunction(spv::OpBranchConditional, ConstantBool(state, true),
+				                          (true_ends ? false_block : true_block)->Definition(),
+				                          term.merge_block->Definition());
+				return;
+			}
 			emit_merge();
 			ctx.state.builder.AddFunction(spv::OpBranchConditional, condition,
 			                              true_block->Definition(), false_block->Definition());
@@ -439,6 +588,40 @@ void EmitStructuredInstruction(ValueEmitContext& ctx, StructuredFunctionState& s
 	EmitDirectInstruction(ctx, inst);
 }
 
+// A guest write that an ended wave (ended_wave_variable) skips; a value it returns reads as zero.
+void EmitUnlessWaveEnded(ValueEmitContext& ctx, StructuredFunctionState& structured,
+                         const IR::Inst& inst) {
+	auto&      state  = ctx.state;
+	const auto ended  = state.builder.AllocateId();
+	const auto header = state.current_label;
+	const auto body   = state.builder.AllocateId();
+	const auto merge  = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeBool(state), ended, state.ended_wave_variable);
+	state.builder.AddFunction(spv::OpSelectionMerge, merge, spv::SelectionControlMaskNone);
+	state.builder.AddFunction(spv::OpBranchConditional, ended, merge, body);
+	EmitLabel(state, body);
+	// The result is defined at the merge: drop an id allocated earlier so the emitter defines its
+	// own inside the body, and copy the merged value into the earlier id afterwards.
+	const auto previous = inst.Definition(ctx.half);
+	inst.SetDefinition(ctx.half, 0);
+	EmitStructuredInstruction(ctx, structured, inst);
+	const auto inner     = inst.Definition(ctx.half);
+	const auto body_exit = state.current_label;
+	state.builder.AddFunction(spv::OpBranch, merge);
+	EmitLabel(state, merge);
+	const auto type = inst.GetType();
+	if (type == IR::Type::Void || inner == 0) {
+		inst.SetDefinition(ctx.half, previous);
+		return;
+	}
+	const auto skipped = type == IR::Type::U64 ? ConstantU64(state, 0) : ConstantU32(state, 0);
+	const auto merged  = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpPhi, TypeId(state, type), merged, inner, body_exit, skipped,
+	                          header);
+	inst.SetDefinition(ctx.half, previous);
+	ctx.Define(inst, merged);
+}
+
 void EmitDispatcherInstruction(ValueEmitContext& ctx, const DispatcherFunctionState& dispatcher,
                                const IR::Inst& inst) {
 	if (inst.GetOpcode() == IR::ValueOpcode::Phi) {
@@ -531,7 +714,11 @@ void EmitStructuredFunction(ValueEmitContext& ctx) {
 	for (size_t index = 0; index < program.blocks.size(); index++) {
 		const auto* block = program.blocks[index];
 		EmitBlock(ctx, block, [&](ValueEmitContext& lane, const IR::Inst& inst) {
-			EmitStructuredInstruction(lane, structured, inst);
+			if (ctx.state.ended_wave_variable != 0 && WritesGuestState(inst.GetOpcode())) {
+				EmitUnlessWaveEnded(lane, structured, inst);
+			} else {
+				EmitStructuredInstruction(lane, structured, inst);
+			}
 		});
 		uint32_t    spent  = 0;
 		const auto  budget = continue_budget.find(block);
@@ -874,6 +1061,11 @@ void EmitProgram(EmitterState& state) {
 		ctx.dispatcher_spills       = &dispatch.spills[0];
 		high.dispatcher_spills      = &dispatch.spills[1];
 	}
+	if (EndedWavesMayStay(state)) {
+		state.ended_wave_variable = state.builder.DefineGlobalVariable(
+		    TypePointer(state, spv::StorageClassPrivate, TypeBool(state)), spv::StorageClassPrivate);
+		state.builder.AddName(state.ended_wave_variable, "ended_wave");
+	}
 	DefineGetBdaPointer(state);
 	DefineIndirectBufferLoads(ctx);
 	DefineBvhIntersect(state);
@@ -934,6 +1126,9 @@ void EmitProgram(EmitterState& state) {
 		}
 	}
 	InitializeBdaFault(state);
+	if (state.ended_wave_variable != 0) {
+		state.builder.AddFunction(spv::OpStore, state.ended_wave_variable, ConstantBool(state, false));
+	}
 	if (state.gds_variable != 0) {
 		state.gds_length = state.builder.AllocateId();
 		state.builder.AddFunction(spv::OpArrayLength, TypeU32(state), state.gds_length,

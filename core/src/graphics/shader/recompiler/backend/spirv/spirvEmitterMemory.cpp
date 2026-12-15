@@ -1542,10 +1542,20 @@ void DefineGetBdaPointer(EmitterState& state) {
 	state.builder.AddFunction(spv::OpSelectionMerge, fault_merge, spv::SelectionControlMaskNone);
 	state.builder.AddFunction(spv::OpBranchConditional, in_range, record_label, fault_merge);
 	EmitLabel(state, record_label);
-	if (state.bda_fault_variable != 0) {
-		state.builder.AddFunction(spv::OpStore, state.bda_fault_variable, page);
+	const auto record = [&]() {
+		if (state.bda_fault_variable != 0) {
+			state.builder.AddFunction(spv::OpStore, state.bda_fault_variable, page);
+		} else {
+			RecordBdaFault(state, page);
+		}
+	};
+	if (state.ended_wave_variable != 0) {
+		// A wave that ended and only stays for the workgroup's barriers records no faults.
+		const auto ended = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeBool(state), ended, state.ended_wave_variable);
+		EmitIfCondition(state, Unary(state, spv::OpLogicalNot, TypeBool(state), ended), record);
 	} else {
-		RecordBdaFault(state, page);
+		record();
 	}
 	state.builder.AddFunction(spv::OpBranch, fault_merge);
 	EmitLabel(state, fault_merge);
