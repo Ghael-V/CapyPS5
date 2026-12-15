@@ -20,6 +20,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/select.h>
@@ -1154,19 +1155,60 @@ static int ConvertSocketOptionLevel(int level) {
 	return (level == 0xffff ? SOL_SOCKET : level);
 }
 
+// FreeBSD option numbers to the host's. Windows uses the BSD numbers for most of them, so the
+// unknown ones pass through there. Option list adapted from AnyPS5 93031e40cd (AnyPS5 contributors).
 static int ConvertSocketOptionName(int level, int option) {
 	if (level == 0xffff) {
 		switch (option) {
 			case 0x0004: return SO_REUSEADDR;
+			case 0x0008: return SO_KEEPALIVE;
+			case 0x0010: return SO_DONTROUTE;
 			case 0x0020: return SO_BROADCAST;
+			case 0x0080: return SO_LINGER; // struct linger: two ints on both sides
+			case 0x0100: return SO_OOBINLINE;
+#if defined(SO_REUSEPORT)
+			case 0x0200: return SO_REUSEPORT;
+#endif
 			case 0x1001: return SO_SNDBUF;
 			case 0x1002: return SO_RCVBUF;
+			case 0x1004: return SO_RCVLOWAT;
+#if !defined(_WIN32)
+			// BSD forms take a struct timeval, laid out like the host's on 64-bit Linux.
+			case 0x1005: return SO_SNDTIMEO;
+			case 0x1006: return SO_RCVTIMEO;
+#endif
 			case 0x1007: return SO_ERROR;
+			case 0x1008: return SO_TYPE;
+			// SCE forms take microseconds as an int (see IsSceTimeoutOption).
 			case 0x1105: return SO_SNDTIMEO;
+			case 0x1106: return SO_RCVTIMEO;
 			default: break;
 		}
-	} else if (level == 6 && option == 1) {
-		return TCP_NODELAY;
+	} else if (level == 6) {
+		switch (option) {
+			case 0x0001: return TCP_NODELAY;
+			case 0x0002: return TCP_MAXSEG;
+#if !defined(_WIN32)
+			case 0x0100: return TCP_KEEPIDLE;
+			case 0x0200: return TCP_KEEPINTVL;
+			case 0x0400: return TCP_KEEPCNT;
+#endif
+			default: break;
+		}
+	} else if (level == 0) {
+#if !defined(_WIN32)
+		switch (option) {
+			case 2: return IP_HDRINCL;
+			case 3: return IP_TOS;
+			case 4: return IP_TTL;
+			case 9: return IP_MULTICAST_IF;   // struct in_addr
+			case 10: return IP_MULTICAST_TTL; // u_char; Linux takes a char or an int
+			case 11: return IP_MULTICAST_LOOP;
+			case 12: return IP_ADD_MEMBERSHIP; // struct ip_mreq, same layout
+			case 13: return IP_DROP_MEMBERSHIP;
+			default: return -1;
+		}
+#endif
 	} else if (level == 41 && option == 27) {
 		return IPV6_V6ONLY;
 	}
@@ -1175,6 +1217,11 @@ static int ConvertSocketOptionName(int level, int option) {
 #else
 	return -1;
 #endif
+}
+
+// SO_SNDTIMEO and SO_RCVTIMEO in the SCE form: microseconds as an int.
+static bool IsSceTimeoutOption(int level, int option) {
+	return level == 0xffff && (option == 0x1105 || option == 0x1106);
 }
 
 static int* P2pSocketOption(P2pEndpoint& endpoint, int option) {
@@ -2615,7 +2662,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 	}
 
 	const bool socket_error = (level == 0xffff && optname == 0x1007);
-	const bool send_timeout = (level == 0xffff && optname == 0x1105);
+	const bool sce_timeout = IsSceTimeoutOption(level, optname);
 	optname                = ConvertSocketOptionName(level, optname);
 	if (optname < 0) {
 		return SetGuestSocketError(Posix::POSIX_ENOPROTOOPT);
@@ -2627,7 +2674,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 #endif
 	SocketLength len = static_cast<SocketLength>(*optlen);
 	void*        value = optval;
-	if (send_timeout) {
+	if (sce_timeout) {
 		if (*optlen < sizeof(int)) {
 			return SetGuestSocketError(Posix::POSIX_EINVAL);
 		}
@@ -2638,7 +2685,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 	                 &len) != 0) {
 		return SetHostSocketError();
 	}
-	if (send_timeout) {
+	if (sce_timeout) {
 #if defined(_WIN32)
 		const int64_t usec = static_cast<int64_t>(timeout) * 1000;
 #else
@@ -2733,7 +2780,11 @@ int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, 
 #endif
 		return failed ? SetHostSocketError() : 0;
 	}
-	const bool send_timeout = (level == 0xffff && optname == 0x1105);
+	// SO_SCE_CONNECTTIMEO has no host equivalent: accepted, connects keep the host timeout.
+	if (level == 0xffff && optname == 0x1109) {
+		return optlen == sizeof(int) ? 0 : SetGuestSocketError(Posix::POSIX_EINVAL);
+	}
+	const bool sce_timeout = IsSceTimeoutOption(level, optname);
 	optname                = ConvertSocketOptionName(level, optname);
 	if (optname < 0) {
 		return SetGuestSocketError(Posix::POSIX_ENOPROTOOPT);
@@ -2743,7 +2794,7 @@ int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, 
 #else
 	timeval timeout {};
 #endif
-	if (send_timeout) {
+	if (sce_timeout) {
 		if (optlen != sizeof(int)) {
 			return SetGuestSocketError(Posix::POSIX_EINVAL);
 		}
