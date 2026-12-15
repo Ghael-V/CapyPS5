@@ -126,6 +126,11 @@ struct EmitterState {
 	// subgroup operations there made the stock Adreno driver apply one pixel's kill decision to a
 	// whole 8x8 block: God of War Ragnarok's dithered foliage left 8x8 holes in the depth.)
 	bool                                             single_lane             = false;
+	// A wave32 guest in a host subgroup that may be wider (64 or 128 lanes): host lanes
+	// 32k..32k+31 run guest wave k of the subgroup, so a lane takes ballot word lane >> 5 and
+	// guest lane i of its wave is host lane (lane & ~31) | i. `debug.capy.wave32_lane_word 0`
+	// turns this off (every lane then reads word 0, the wave of host lanes 0-31).
+	bool                                             wave32_wide             = false;
 	// Pixel shaders that kill write gl_FragDepth = gl_FragCoord.z at return (see DefineModule).
 	uint32_t                                         kill_depth_frag_coord   = 0;
 	std::array<BufferDefinition, 4>                  storage_buffers {};
@@ -420,6 +425,12 @@ DppTargetLane EmitDppMirrorTargetLane(EmitterState& state, uint32_t subid, bool 
 DppTargetLane EmitDppTargetLane(EmitterState& state, const IR::DppMoveFlags& flags);
 
 uint32_t EmitSubgroupLocalInvocationId(EmitterState& state);
+// With wave32_wide: the caller's guest wave word of a host `ballot` in word 0, other words zero
+// (the layout of a guest wave32 mask). Otherwise `ballot` itself.
+uint32_t EmitWave32LocalBallot(EmitterState& state, uint32_t ballot);
+// With wave32_wide: the host lane of guest lane `lane` (0-31) in the caller's guest wave.
+// Otherwise `lane` itself.
+uint32_t EmitWave32HostLane(EmitterState& state, uint32_t lane);
 // OpGroupNonUniformBallot, or the invocation's own bit when single_lane.
 uint32_t EmitSubgroupBallot(EmitterState& state, uint32_t predicate);
 // OpGroupNonUniformShuffle, or `value` itself when single_lane.

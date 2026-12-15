@@ -116,6 +116,41 @@ uint32_t EmitSubgroupLocalInvocationId(EmitterState& state) {
 	return state.lane_half == 0 ? value : EmitAddU32(state, value, ConstantU32(state, 32));
 }
 
+namespace {
+
+// Word lane >> 5 of a host ballot: the guest wave32 of the caller's host lane.
+uint32_t EmitWave32BallotWord(EmitterState& state, uint32_t ballot, uint32_t lane) {
+	const auto word = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpVectorExtractDynamic, TypeU32(state), word, ballot,
+	                          EmitAndConstant(state,
+	                                          Binary(state, spv::OpShiftRightLogical, TypeU32(state),
+	                                                 lane, ConstantU32(state, 5)),
+	                                          3));
+	return word;
+}
+
+} // namespace
+
+uint32_t EmitWave32LocalBallot(EmitterState& state, uint32_t ballot) {
+	if (!state.wave32_wide) {
+		return ballot;
+	}
+	const auto zero   = ConstantU32(state, 0);
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(
+	    spv::OpCompositeConstruct, TypeU32Vector(state, 4), result,
+	    EmitWave32BallotWord(state, ballot, EmitSubgroupLocalInvocationId(state)), zero, zero, zero);
+	return result;
+}
+
+uint32_t EmitWave32HostLane(EmitterState& state, uint32_t lane) {
+	if (!state.wave32_wide) {
+		return lane;
+	}
+	return EmitBinaryU32(state, spv::OpBitwiseOr, EmitAndConstant(state, lane, 31),
+	                     EmitAndConstant(state, EmitSubgroupLocalInvocationId(state), ~31u));
+}
+
 uint32_t InputVariableForKind(const EmitterState& state, IR::StageInputKind kind) {
 	for (const auto& input: state.inputs) {
 		if (input.kind == kind) {
@@ -260,6 +295,17 @@ uint32_t EmitSubgroupLaneActiveBool(EmitterState& state, uint32_t lane) {
 	return EmitBallotLaneActiveBool(state, active_ballot, lane);
 }
 uint32_t EmitBallotLaneActiveBool(EmitterState& state, uint32_t active_ballot, uint32_t lane) {
+	// A wave32 `lane` is a host lane here: with wave32_wide its word is lane >> 5.
+	if (state.wave32_wide) {
+		const auto mask = EmitWave32BallotWord(state, active_ballot, lane);
+		const auto hit  = EmitBinaryU32(
+		    state, spv::OpBitwiseAnd, mask,
+		    EmitBinaryU32(state, spv::OpShiftLeftLogical, ConstantU32(state, 1),
+		                  EmitAndConstant(state, lane, 31)));
+		return Binary(state, spv::OpLogicalAnd, TypeBool(state),
+		              Binary(state, spv::OpINotEqual, TypeBool(state), hit, ConstantU32(state, 0)),
+		              Binary(state, spv::OpULessThan, TypeBool(state), lane, ConstantU32(state, 128)));
+	}
 	const auto low = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, active_ballot, 0);
 	uint32_t mask = low;

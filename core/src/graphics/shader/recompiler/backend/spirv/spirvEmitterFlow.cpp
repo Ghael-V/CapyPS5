@@ -815,9 +815,12 @@ void EmitBarrier(EmitterState& state) {
 }
 
 uint32_t EmitLaneId(EmitterState& state) {
-	return state.program.stage == ShaderType::TessellationControl
-	           ? EmitBuiltinU32(state, IR::StageInputKind::InvocationId, 0)
-	           : EmitSubgroupLocalInvocationId(state);
+	if (state.program.stage == ShaderType::TessellationControl) {
+		return EmitBuiltinU32(state, IR::StageInputKind::InvocationId, 0);
+	}
+	// The guest lane within its own wave32 (V_MBCNT, lane-mask bits).
+	const auto lane = EmitSubgroupLocalInvocationId(state);
+	return state.wave32_wide ? EmitAndConstant(state, lane, 31) : lane;
 }
 
 uint32_t EmitMeshDrawParameter(ValueEmitContext& ctx, const IR::Inst& inst) {
@@ -894,39 +897,43 @@ uint32_t EmitConditionRef(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (kind == CFG::BranchCondition::ScalarInstruction) return ctx.Arg(inst, 0);
 	const bool zero = kind == CFG::BranchCondition::ExecZero ||
 	                  kind == CFG::BranchCondition::VccZero || kind == CFG::BranchCondition::SccZero;
-	const auto ballot = ctx.Ballot(inst.Arg(0));
-	const auto reference = zero ? ctx.Ballot(IR::Value(true))
+	// A wave32 votes only among the lanes of its own guest wave.
+	const auto ballot = EmitWave32LocalBallot(ctx.state, ctx.Ballot(inst.Arg(0)));
+	const auto reference = zero ? EmitWave32LocalBallot(ctx.state, ctx.Ballot(IR::Value(true)))
 	                            : ConstantU32CompositeZero(ctx.state, 4);
 	const auto compare = Binary(ctx.state, zero ? spv::OpIEqual : spv::OpINotEqual,
 	                            TypeBoolVector(ctx.state, 4), ballot, reference);
 	return Unary(ctx.state, zero ? spv::OpAll : spv::OpAny, TypeBool(ctx.state), compare);
 }
 
+// Guest masks (EXEC, VCC): a wave32 takes the word of its own guest wave.
 uint32_t EmitBallot(ValueEmitContext& ctx, IR::Value predicate) {
-	return ctx.Ballot(predicate);
+	return EmitWave32LocalBallot(ctx.state, ctx.Ballot(predicate));
 }
 
 uint32_t EmitLiveMask(EmitterState& state) {
 	const auto helper =
 	    EmitNative<spv::OpLoad, IR::Type::U1>(state, state.helper_invocation_variable);
-	return EmitSubgroupBallot(state, EmitLogicalNotBool(state, helper));
+	return EmitWave32LocalBallot(state, EmitSubgroupBallot(state, EmitLogicalNotBool(state, helper)));
 }
 
 uint32_t EmitReadFirstLane(ValueEmitContext& ctx, const IR::Inst& inst) {
-	const auto ballot = ctx.Ballot(inst.Arg(1));
-	const auto lane   = ctx.FirstLane(ballot);
+	const auto ballot = EmitWave32LocalBallot(ctx.state, ctx.Ballot(inst.Arg(1)));
+	const auto lane   = EmitWave32HostLane(ctx.state, ctx.FirstLane(ballot));
 	return ctx.Shuffle(inst, 0, lane);
 }
 
+// Lane operands are guest lanes of the caller's wave.
 uint32_t EmitReadLane(ValueEmitContext& ctx, const IR::Inst& inst) {
-	return ctx.Shuffle(inst, 0, ctx.Arg(inst, 1));
+	return ctx.Shuffle(inst, 0, EmitWave32HostLane(ctx.state, ctx.Arg(inst, 1)));
 }
 
 uint32_t EmitWriteLane(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto&      state = ctx.state;
 	const auto hit   = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), hit,
-	                          EmitSubgroupLocalInvocationId(state), ctx.Arg(inst, 2));
+	                          EmitSubgroupLocalInvocationId(state),
+	                          EmitWave32HostLane(state, ctx.Arg(inst, 2)));
 	return EmitNative<spv::OpSelect, IR::Type::U32>(ctx.state, hit, ctx.Arg(inst, 1),
 	                                                ctx.Arg(inst, 0));
 }

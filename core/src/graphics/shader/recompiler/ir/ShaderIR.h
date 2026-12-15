@@ -588,6 +588,9 @@ struct ShaderInfo {
 	std::array<uint8_t, 32>          vertex_fetch_components {};
 	int32_t                          vertex_offset_sgpr = -1;
 	int32_t                          instance_offset_sgpr = -1;
+	// The prolog seeded the index VGPRs without the offset SGPRs above, which the Vulkan draw
+	// then adds (KytyPS5 pull request #2829; `debug.capy.fetch_offset_once`, see ResolveDrawOffsets).
+	bool                             fetch_offsets_once = false;
 	bool                            has_bitwise_xor               = false;
 	bool                            uses_dma                      = false;
 	bool                            uses_swizzle                  = false;
