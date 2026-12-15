@@ -356,6 +356,11 @@ LIB_DEFINE(InitAudio_1_Acm) {
 	LIB_FUNC("tW9W+CAG4FE", Acm::AcmBatchStartBuffer);
 	LIB_FUNC("8fe55ktlNVo", Acm::AcmBatchStartBuffers);
 	LIB_FUNC("RLN3gRlXJLE", Acm::AcmBatchWait);
+	LIB_FUNC("WeZOIm8+8WI", Acm::AcmBatchInitialize);
+	LIB_FUNC("Mk1xvQXIdkk", Acm::AcmBatchInitializeLite);
+	LIB_FUNC("A5NXCXK5Gfc", Acm::AcmBatchStart);
+	LIB_FUNC("S3BPrjCfZ90", Acm::AcmBatchStartMultiple);
+	LIB_FUNC("uqDIauipRbo", Acm::AcmBatchProcess);
 	LIB_FUNC("r7z5YQFZo+U", Acm::AcmBatchJobNotification);
 	LIB_FUNC("GTfJ64qFCPw", Acm::AcmBatchJobPriority);
 	LIB_FUNC("u70oWo92SYQ", Acm::AcmConvReverbSharedInput);

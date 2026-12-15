@@ -28,6 +28,8 @@ struct AcmBatchError {
 	uint32_t reserved[8];
 };
 
+constexpr int ACM_ERROR_BAD_POINTER = static_cast<int>(0x81940006);
+
 static std::atomic_uint32_t g_acm_next_context {1};
 static std::atomic_uint32_t g_acm_next_batch {1};
 
@@ -91,6 +93,79 @@ int KYTY_SYSV_ABI AcmBatchStartBuffers(AcmContextId context, uint32_t batch_info
 }
 
 int KYTY_SYSV_ABI AcmBatchWait(AcmContextId context, AcmBatchId batch, uint32_t timeout) {
+	return OK;
+}
+
+// Batch setup and submission. Without them the default stub left AcmBatchInfo uninitialised, so
+// acm_advance_batch worked on garbage, and the batch id unset. No DSP job runs: a batch completes
+// at once. Adapted from AnyPS5 a6df6667e9 (AnyPS5 contributors).
+static int AcmBatchInitializeImpl(void* buffer, size_t buffer_size, AcmBatchInfo* batch_info) {
+	if (buffer == nullptr || batch_info == nullptr) {
+		return ACM_ERROR_BAD_POINTER;
+	}
+	batch_info->buffer      = buffer;
+	batch_info->offset      = 0;
+	batch_info->buffer_size = buffer_size;
+	return OK;
+}
+
+int KYTY_SYSV_ABI AcmBatchInitialize(void* buffer, size_t buffer_size, AcmBatchInfo* batch_info) {
+	PRINT_NAME();
+	return AcmBatchInitializeImpl(buffer, buffer_size, batch_info);
+}
+
+int KYTY_SYSV_ABI AcmBatchInitializeLite(void* buffer, size_t buffer_size, AcmBatchInfo* batch_info) {
+	PRINT_NAME();
+	return AcmBatchInitializeImpl(buffer, buffer_size, batch_info);
+}
+
+int KYTY_SYSV_ABI AcmBatchStart(AcmContextId context, const AcmBatchInfo* batch_info,
+                                AcmBatchError* batch_error, AcmBatchId* batch) {
+	PRINT_NAME();
+	(void)context;
+
+	if (batch_info == nullptr || batch == nullptr) {
+		return ACM_ERROR_BAD_POINTER;
+	}
+	if (batch_error != nullptr) {
+		std::memset(batch_error, 0, sizeof(AcmBatchError));
+	}
+
+	*batch = g_acm_next_batch.fetch_add(1, std::memory_order_relaxed);
+
+	return OK;
+}
+
+int KYTY_SYSV_ABI AcmBatchStartMultiple(AcmContextId context, uint32_t batch_info_count,
+                                        const AcmBatchInfo* const batch_info[],
+                                        AcmBatchError* batch_error, AcmBatchId* batch) {
+	PRINT_NAME();
+	(void)context;
+
+	if ((batch_info_count != 0 && batch_info == nullptr) || batch == nullptr) {
+		return ACM_ERROR_BAD_POINTER;
+	}
+	if (batch_error != nullptr) {
+		std::memset(batch_error, 0, sizeof(AcmBatchError));
+	}
+
+	*batch = g_acm_next_batch.fetch_add(1, std::memory_order_relaxed);
+
+	return OK;
+}
+
+int KYTY_SYSV_ABI AcmBatchProcess(AcmContextId context, const AcmBatchInfo* batch_info,
+                                  AcmBatchError* batch_error) {
+	PRINT_NAME();
+	(void)context;
+
+	if (batch_info == nullptr) {
+		return ACM_ERROR_BAD_POINTER;
+	}
+	if (batch_error != nullptr) {
+		std::memset(batch_error, 0, sizeof(AcmBatchError));
+	}
+
 	return OK;
 }
 

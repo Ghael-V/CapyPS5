@@ -711,6 +711,27 @@ LIB_DEFINE(InitSystemGesture_1) {
 
 } // namespace SystemGesture
 
+namespace ShellCoreUtil {
+
+LIB_VERSION("ShellCoreUtil", 1, "SystemService", 1, 1);
+
+// No social screen is ever shown. The default stub returned 0 without writing the flag.
+// Adapted from AnyPS5 2bf428f67a (AnyPS5 contributors).
+static int KYTY_SYSV_ABI ShellCoreUtilGetSocialScreenStatus(bool* active) {
+	PRINT_NAME();
+
+	if (active != nullptr) {
+		*active = false;
+	}
+	return OK;
+}
+
+LIB_DEFINE(InitShellCoreUtil_1) {
+	LIB_FUNC("nG+HNBwQ4sw", ShellCoreUtil::ShellCoreUtilGetSocialScreenStatus);
+}
+
+} // namespace ShellCoreUtil
+
 LIB_DEFINE(InitSystemService_1) {
 	LIB_FUNC("JoBqSQt1yyA", SystemService::SystemServiceLoadExec);
 	LIB_FUNC("Vo5V8KAwCmk", SystemService::SystemServiceHideSplashScreen);
@@ -738,6 +759,7 @@ LIB_DEFINE(InitSystemService_1) {
 	LIB_FUNC("HIwEvx4kf6o", SystemService::AppMessagingSendMsgToShellCore);
 	LIB_FUNC("5ygy1IPUh5c", SystemService::AppMessagingSendMsgToShellUI);
 	SystemGesture::InitSystemGesture_1(s);
+	ShellCoreUtil::InitShellCoreUtil_1(s);
 }
 
 } // namespace Libs
