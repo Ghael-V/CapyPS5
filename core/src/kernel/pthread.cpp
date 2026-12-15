@@ -539,6 +539,8 @@ struct PthreadCondPrivate {
 	std::mutex              m;
 	KernelClockid           clock_id = KERNEL_CLOCK_REALTIME;
 	std::vector<Pthread>    waiters;
+
+	std::shared_ptr<PthreadCondPrivate> self {this};
 };
 
 static void CondAddWaiter(PthreadCondPrivate* cond, Pthread thread) {
@@ -631,6 +633,10 @@ static void SleepNanoWithSignalPoll(uint64_t nanoseconds) {
 		KernelDispatchPendingSignalForCurrentThread();
 	}
 }
+
+constexpr uintptr_t STATIC_ADAPTIVE_MUTEX    = 1;
+constexpr uintptr_t DESTROYED_MUTEX          = 2;
+constexpr uintptr_t DESTROYED_COND_OR_RWLOCK = 1;
 
 struct PthreadStaticObject {
 	enum class Type { Mutex, Cond, Rwlock };
@@ -1269,22 +1275,6 @@ static void PthreadAttrDbgPrint(const PthreadAttr* src) {
 	     reinterpret_cast<uint64_t>(stack_addr), static_cast<uint64_t>(stack_size));
 }
 
-static constexpr int32_t DST_NONE = 0;
-static constexpr int32_t DST_MET  = 4;
-
-static int32_t GetDstSeconds() {
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	TIME_ZONE_INFORMATION tzi {};
-	const DWORD           result = GetTimeZoneInformation(&tzi);
-	return (result == TIME_ZONE_ID_DAYLIGHT ? -tzi.DaylightBias * 60 : 0);
-#else
-	const std::time_t now = std::time(nullptr);
-	std::tm           local_tm {};
-	localtime_r(&now, &local_tm);
-	return (local_tm.tm_isdst > 0 ? 3600 : 0);
-#endif
-}
-
 static bool GetPosixClockId(KernelClockid clock_id, clockid_t* out) {
 	EXIT_IF(out == nullptr);
 
@@ -1514,26 +1504,25 @@ void* PthreadStaticObjects::CreateObject(void* addr, PthreadStaticObject::Type t
 		return addr;
 	}
 
-	auto*      current       = static_cast<void**>(addr);
-	auto       current_ref   = std::atomic_ref<void*>(*current);
-	auto*      current_value = current_ref.load(std::memory_order_acquire);
-	const bool adaptive_static_mutex =
-	    (type == PthreadStaticObject::Type::Mutex &&
-	     current_value == reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
-
-	if (current_value != nullptr && !adaptive_static_mutex) {
+	const auto destroyed =
+	    (type == PthreadStaticObject::Type::Mutex ? DESTROYED_MUTEX : DESTROYED_COND_OR_RWLOCK);
+	auto current_ref = std::atomic_ref<void*>(*static_cast<void**>(addr));
+	auto handle      = reinterpret_cast<uintptr_t>(current_ref.load(std::memory_order_acquire));
+	if (handle > DESTROYED_MUTEX) {
 		return addr;
+	}
+	if (handle == destroyed) {
+		return nullptr;
 	}
 
 	Common::LockGuard lock(m_mutex);
 
-	current_value = current_ref.load(std::memory_order_acquire);
-	const bool adaptive_static_mutex_after_lock =
-	    (type == PthreadStaticObject::Type::Mutex &&
-	     current_value == reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
-
-	if (current_value != nullptr && !adaptive_static_mutex_after_lock) {
+	handle = reinterpret_cast<uintptr_t>(current_ref.load(std::memory_order_acquire));
+	if (handle > DESTROYED_MUTEX) {
 		return addr;
+	}
+	if (handle == destroyed) {
+		return nullptr;
 	}
 
 	auto* rt      = Common::Singleton<Loader::RuntimeLinker>::Instance();
@@ -1546,7 +1535,7 @@ void* PthreadStaticObjects::CreateObject(void* addr, PthreadStaticObject::Type t
 	switch (type) {
 		case PthreadStaticObject::Type::Mutex:
 			result = PthreadMutexInitNamed(static_cast<PthreadMutex*>(addr), nullptr, name.c_str(),
-			                               adaptive_static_mutex_after_lock ? 4 : 0);
+			                               handle == STATIC_ADAPTIVE_MUTEX ? 4 : 0);
 			break;
 		case PthreadStaticObject::Type::Cond:
 			result = PthreadCondInitNamed(static_cast<PthreadCond*>(addr), nullptr, name.c_str());
@@ -1586,21 +1575,18 @@ void PthreadStaticObjects::DeleteObjects(Loader::Program* program) {
 
 	for (auto& obj: m_objects) {
 		if (obj != nullptr && obj->program == program) {
-			int result = OK;
 			switch (obj->type) {
 				case PthreadStaticObject::Type::Mutex:
-					result = PthreadMutexDestroy(reinterpret_cast<PthreadMutex*>(obj->vaddr));
+					PthreadMutexDestroy(reinterpret_cast<PthreadMutex*>(obj->vaddr));
 					break;
 				case PthreadStaticObject::Type::Cond:
-					result = PthreadCondDestroy(reinterpret_cast<PthreadCond*>(obj->vaddr));
+					PthreadCondDestroy(reinterpret_cast<PthreadCond*>(obj->vaddr));
 					break;
 				case PthreadStaticObject::Type::Rwlock:
-					result = PthreadRwlockDestroy(reinterpret_cast<PthreadRwlock*>(obj->vaddr));
+					PthreadRwlockDestroy(reinterpret_cast<PthreadRwlock*>(obj->vaddr));
 					break;
 				default: EXIT("unknown type: %d\n", static_cast<int>(obj->type));
 			}
-
-			EXIT_NOT_IMPLEMENTED(result != OK);
 
 			delete obj;
 			obj = nullptr;
@@ -1699,7 +1685,9 @@ int KYTY_SYSV_ABI PthreadMutexattrInit(PthreadMutexattr* attr) {
 int KYTY_SYSV_ABI PthreadMutexattrDestroy(PthreadMutexattr* attr) {
 	// PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(attr == nullptr || *attr == nullptr);
+	if (attr == nullptr || *attr == nullptr) {
+		return KERNEL_ERROR_EINVAL;
+	}
 
 	int result = pthread_mutexattr_destroy(&(*attr)->p);
 
@@ -1716,7 +1704,9 @@ int KYTY_SYSV_ABI PthreadMutexattrDestroy(PthreadMutexattr* attr) {
 int KYTY_SYSV_ABI PthreadMutexattrSettype(PthreadMutexattr* attr, int type) {
 	// PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(attr == nullptr || *attr == nullptr);
+	if (attr == nullptr || *attr == nullptr) {
+		return KERNEL_ERROR_EINVAL;
+	}
 
 	int ptype = PTHREAD_MUTEX_DEFAULT;
 	switch (type) {
@@ -1741,14 +1731,16 @@ int KYTY_SYSV_ABI PthreadMutexattrSetprotocol([[maybe_unused]] PthreadMutexattr*
                                               int                                protocol) {
 	// PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(attr == nullptr || *attr == nullptr);
+	if (attr == nullptr || *attr == nullptr) {
+		return KERNEL_ERROR_EINVAL;
+	}
 
 	[[maybe_unused]] int pprotocol = PTHREAD_PRIO_NONE;
 	switch (protocol) {
 		case 0: pprotocol = PTHREAD_PRIO_NONE; break;
 		case 1: pprotocol = PTHREAD_PRIO_INHERIT; break;
 		case 2: pprotocol = PTHREAD_PRIO_PROTECT; break;
-		default: EXIT("invalid protocol: %d\n", protocol);
+		default: return KERNEL_ERROR_EINVAL;
 	}
 
 	// protocol doesn't work in winpthreads
@@ -1782,7 +1774,7 @@ static int PthreadMutexInitNamed(PthreadMutex* mutex, const PthreadMutexattr* at
 		PthreadMutexattrSettype(&static_attr_ptr, static_type);
 		PthreadMutexattrSetprotocol(&static_attr_ptr, 0);
 		attr = &static_attr_ptr;
-	} else if (attr == nullptr) {
+	} else if (attr == nullptr || *attr == nullptr) {
 
 		attr = g_pthread_context->GetDefaultMutexattr();
 	}
@@ -1822,8 +1814,12 @@ int KYTY_SYSV_ABI PthreadMutexInit(PthreadMutex* mutex, const PthreadMutexattr* 
 int KYTY_SYSV_ABI PthreadMutexDestroy(PthreadMutex* mutex) {
 	// Hot path for Python/Ren'Py startup; keep this quiet unless it fails.
 
-	if (mutex == nullptr || *mutex == nullptr) {
+	if (mutex == nullptr || reinterpret_cast<uintptr_t>(*mutex) == DESTROYED_MUTEX) {
 		return KERNEL_ERROR_EINVAL;
+	}
+
+	if (reinterpret_cast<uintptr_t>(*mutex) < DESTROYED_MUTEX) {
+		return OK;
 	}
 
 	int result = ((*mutex)->owner == nullptr ? 0 : EBUSY);
@@ -1838,7 +1834,7 @@ int KYTY_SYSV_ABI PthreadMutexDestroy(PthreadMutex* mutex) {
 	}
 
 	delete *mutex;
-	*mutex = nullptr;
+	*mutex = reinterpret_cast<PthreadMutex>(DESTROYED_MUTEX);
 
 	switch (result) {
 		case 0: return OK;
@@ -2016,6 +2012,11 @@ int KYTY_SYSV_ABI PthreadAttrGet(Pthread thread, PthreadAttr* attr) {
 
 	if (thread == nullptr || attr == nullptr || *attr == nullptr) {
 		return KERNEL_ERROR_EINVAL;
+	}
+
+	std::lock_guard lock(thread->native_mutex);
+	if (thread->state != PthreadState::Running) {
+		return KERNEL_ERROR_ESRCH;
 	}
 
 	return PthreadAttrCopy(attr, &thread->attr);
@@ -2356,7 +2357,7 @@ int KYTY_SYSV_ABI PthreadAttrSetstacksize(PthreadAttr* attr, size_t stack_size) 
 int KYTY_SYSV_ABI PthreadRwlockDestroy(PthreadRwlock* rwlock) {
 	PRINT_NAME();
 
-	if (rwlock == nullptr) {
+	if (rwlock == nullptr || reinterpret_cast<uintptr_t>(*rwlock) == DESTROYED_COND_OR_RWLOCK) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
@@ -2365,17 +2366,20 @@ int KYTY_SYSV_ABI PthreadRwlockDestroy(PthreadRwlock* rwlock) {
 		return OK;
 	}
 
+	auto* object = *rwlock;
+	std::atomic_ref(*rwlock).store(reinterpret_cast<PthreadRwlock>(DESTROYED_COND_OR_RWLOCK),
+	                               std::memory_order_release);
+
+	LOGF("\trwlock destroy: %s, 0\n", object->name.c_str());
+
 	{
-		std::lock_guard lock((*rwlock)->m);
-		if ((*rwlock)->writer != nullptr || (*rwlock)->reader_count != 0) {
-			return KERNEL_ERROR_EBUSY;
+		std::lock_guard lock(object->m);
+		if (object->writer != nullptr || object->reader_count != 0) {
+			return OK;
 		}
 	}
 
-	LOGF("\trwlock destroy: %s, 0\n", (*rwlock)->name.c_str());
-
-	delete *rwlock;
-	*rwlock = nullptr;
+	delete object;
 
 	return OK;
 }
@@ -2443,6 +2447,20 @@ static bool RwlockRemoveReader(PthreadRwlock rwlock, Pthread thread) {
 	}
 
 	return false;
+}
+
+static PthreadRwlock GetRwlock(PthreadRwlock* rwlock) {
+	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
+
+	rwlock = static_cast<PthreadRwlock*>(
+	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
+
+	if (rwlock == nullptr) {
+		return nullptr;
+	}
+
+	auto* object = std::atomic_ref(*rwlock).load(std::memory_order_acquire);
+	return (reinterpret_cast<uintptr_t>(object) == DESTROYED_COND_OR_RWLOCK ? nullptr : object);
 }
 
 static int RwlockLockCooperative(PthreadRwlock rwlock, bool write, KernelUseconds* timeout_us) {
@@ -2520,67 +2538,43 @@ static int RwlockLockCooperative(PthreadRwlock rwlock, bool write, KernelUsecond
 int KYTY_SYSV_ABI PthreadRwlockRdlock(PthreadRwlock* rwlock) {
 	// Hot path for some PS5 titles; per-call name logging can dominate runtime.
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
-
-	return RwlockLockCooperative(*rwlock, false, nullptr);
+	return RwlockLockCooperative(object, false, nullptr);
 }
 
 int KYTY_SYSV_ABI PthreadRwlockTimedrdlock(PthreadRwlock* rwlock, KernelUseconds usec) {
 	PRINT_NAME();
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
-
-	return RwlockLockCooperative(*rwlock, false, &usec);
+	return RwlockLockCooperative(object, false, &usec);
 }
 
 int KYTY_SYSV_ABI PthreadRwlockTimedwrlock(PthreadRwlock* rwlock, KernelUseconds usec) {
 	PRINT_NAME();
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
-
-	return RwlockLockCooperative(*rwlock, true, &usec);
+	return RwlockLockCooperative(object, true, &usec);
 }
 
 int KYTY_SYSV_ABI PthreadRwlockTryrdlock(PthreadRwlock* rwlock) {
 	PRINT_NAME();
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
 	auto* self = g_pthread_self;
 	if (self == nullptr) {
@@ -2588,11 +2582,11 @@ int KYTY_SYSV_ABI PthreadRwlockTryrdlock(PthreadRwlock* rwlock) {
 	}
 
 	{
-		std::lock_guard lock((*rwlock)->m);
-		const bool      already_reader = (RwlockFindReader(*rwlock, self) != nullptr);
-		if (((*rwlock)->writer == nullptr && ((*rwlock)->waiting_writers == 0 || already_reader)) ||
-		    (*rwlock)->writer == self) {
-			RwlockAddReader(*rwlock, self);
+		std::lock_guard lock(object->m);
+		const bool      already_reader = (RwlockFindReader(object, self) != nullptr);
+		if ((object->writer == nullptr && (object->waiting_writers == 0 || already_reader)) ||
+		    object->writer == self) {
+			RwlockAddReader(object, self);
 			return OK;
 		}
 	}
@@ -2603,11 +2597,10 @@ int KYTY_SYSV_ABI PthreadRwlockTryrdlock(PthreadRwlock* rwlock) {
 int KYTY_SYSV_ABI PthreadRwlockTrywrlock(PthreadRwlock* rwlock) {
 	PRINT_NAME();
 
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
 	auto* self = g_pthread_self;
 	if (self == nullptr) {
@@ -2615,13 +2608,13 @@ int KYTY_SYSV_ABI PthreadRwlockTrywrlock(PthreadRwlock* rwlock) {
 	}
 
 	{
-		std::lock_guard lock((*rwlock)->m);
-		if ((*rwlock)->writer == self || RwlockFindReader(*rwlock, self) != nullptr) {
+		std::lock_guard lock(object->m);
+		if (object->writer == self || RwlockFindReader(object, self) != nullptr) {
 			return KERNEL_ERROR_EDEADLK;
 		}
-		if ((*rwlock)->writer == nullptr && (*rwlock)->reader_count == 0) {
-			(*rwlock)->writer       = self;
-			(*rwlock)->writer_count = 1;
+		if (object->writer == nullptr && object->reader_count == 0) {
+			object->writer       = self;
+			object->writer_count = 1;
 			return OK;
 		}
 	}
@@ -2632,16 +2625,10 @@ int KYTY_SYSV_ABI PthreadRwlockTrywrlock(PthreadRwlock* rwlock) {
 int KYTY_SYSV_ABI PthreadRwlockUnlock(PthreadRwlock* rwlock) {
 	// PRINT_NAME();
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
 
 	auto* self = g_pthread_self;
 	if (self == nullptr) {
@@ -2649,17 +2636,17 @@ int KYTY_SYSV_ABI PthreadRwlockUnlock(PthreadRwlock* rwlock) {
 	}
 
 	{
-		std::lock_guard lock((*rwlock)->m);
-		if (RwlockRemoveReader(*rwlock, self)) {
-			(*rwlock)->cv.notify_all();
+		std::lock_guard lock(object->m);
+		if (RwlockRemoveReader(object, self)) {
+			object->cv.notify_all();
 			return OK;
 		}
-		if ((*rwlock)->writer == self) {
-			EXIT_IF((*rwlock)->writer_count == 0);
-			(*rwlock)->writer_count--;
-			if ((*rwlock)->writer_count == 0) {
-				(*rwlock)->writer = nullptr;
-				(*rwlock)->cv.notify_all();
+		if (object->writer == self) {
+			EXIT_IF(object->writer_count == 0);
+			object->writer_count--;
+			if (object->writer_count == 0) {
+				object->writer = nullptr;
+				object->cv.notify_all();
 			}
 			return OK;
 		}
@@ -2671,28 +2658,20 @@ int KYTY_SYSV_ABI PthreadRwlockUnlock(PthreadRwlock* rwlock) {
 int KYTY_SYSV_ABI PthreadRwlockWrlock(PthreadRwlock* rwlock) {
 	// PRINT_NAME();
 
-	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();
-
-	rwlock = static_cast<PthreadRwlock*>(
-	    pthread_static_objects->CreateObject(rwlock, PthreadStaticObject::Type::Rwlock));
-
-	if (rwlock == nullptr) {
+	auto* object = GetRwlock(rwlock);
+	if (object == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*rwlock == nullptr);
-
-	return RwlockLockCooperative(*rwlock, true, nullptr);
+	return RwlockLockCooperative(object, true, nullptr);
 }
 
 int KYTY_SYSV_ABI PthreadRwlockattrDestroy(PthreadRwlockattr* attr) {
 	PRINT_NAME();
 
-	if (attr == nullptr) {
+	if (attr == nullptr || *attr == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*attr == nullptr);
 
 	int result = pthread_rwlockattr_destroy(&(*attr)->p);
 
@@ -2724,7 +2703,7 @@ int KYTY_SYSV_ABI PthreadRwlockattrInit(PthreadRwlockattr* attr) {
 int KYTY_SYSV_ABI PthreadRwlockattrGettype(PthreadRwlockattr* attr, int* type) {
 	PRINT_NAME();
 
-	if (type == nullptr || attr == nullptr) {
+	if (type == nullptr || attr == nullptr || *attr == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
@@ -2736,7 +2715,7 @@ int KYTY_SYSV_ABI PthreadRwlockattrGettype(PthreadRwlockattr* attr, int* type) {
 int KYTY_SYSV_ABI PthreadRwlockattrSettype(PthreadRwlockattr* attr, int type) {
 	PRINT_NAME();
 
-	if (attr == nullptr) {
+	if (attr == nullptr || *attr == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
@@ -2748,11 +2727,9 @@ int KYTY_SYSV_ABI PthreadRwlockattrSettype(PthreadRwlockattr* attr, int type) {
 int KYTY_SYSV_ABI PthreadCondattrDestroy(PthreadCondattr* attr) {
 	PRINT_NAME();
 
-	if (attr == nullptr) {
+	if (attr == nullptr || *attr == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*attr == nullptr);
 
 	int result = pthread_condattr_destroy(&(*attr)->p);
 
@@ -2842,25 +2819,20 @@ int KYTY_SYSV_ABI PthreadCondBroadcast(PthreadCond* cond) {
 int KYTY_SYSV_ABI PthreadCondDestroy(PthreadCond* cond) {
 	PRINT_NAME();
 
-	if (cond == nullptr) {
+	if (cond == nullptr || reinterpret_cast<uintptr_t>(*cond) == DESTROYED_COND_OR_RWLOCK) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	EXIT_NOT_IMPLEMENTED(*cond == nullptr);
-
-	int result = 0;
-
-	LOGF("\tcond destroy: %s, %d\n", (*cond)->name.c_str(), result);
-
-	delete *cond;
-	*cond = nullptr;
-
-	switch (result) {
-		case 0: return OK;
-		case EINVAL: return KERNEL_ERROR_EINVAL;
-		case EBUSY: return KERNEL_ERROR_EBUSY;
-		default: return KERNEL_ERROR_EINVAL;
+	if (*cond == nullptr) {
+		return OK;
 	}
+
+	LOGF("\tcond destroy: %s, 0\n", (*cond)->name.c_str());
+
+	(*cond)->self.reset();
+	*cond = reinterpret_cast<PthreadCond>(DESTROYED_COND_OR_RWLOCK);
+
+	return OK;
 }
 
 static int PthreadCondInitNamed(PthreadCond* cond, const PthreadCondattr* attr, const char* name) {
@@ -2872,7 +2844,7 @@ static int PthreadCondInitNamed(PthreadCond* cond, const PthreadCondattr* attr, 
 		return KERNEL_ERROR_EINVAL;
 	}
 
-	if (attr == nullptr) {
+	if (attr == nullptr || *attr == nullptr) {
 
 		attr = g_pthread_context->GetDefaultCondattr();
 	}
@@ -2965,6 +2937,8 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 	auto* cond_value  = *cond;
 	auto* mutex_value = *mutex;
 
+	const auto keep_alive = cond_value->self;
+
 	if (mutex_value->owner != g_pthread_self) {
 		return KERNEL_ERROR_EPERM;
 	}
@@ -3049,6 +3023,8 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 	auto* cond_value  = *cond;
 	auto* mutex_value = *mutex;
 
+	const auto keep_alive = cond_value->self;
+
 	std::chrono::steady_clock::time_point deadline {};
 	if (!NativeCondDeadlineFromAbs(cond_value->clock_id, abstime, &deadline)) {
 		return KERNEL_ERROR_EINVAL;
@@ -3129,6 +3105,8 @@ int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
 
 	auto* cond_value  = *cond;
 	auto* mutex_value = *mutex;
+
+	const auto keep_alive = cond_value->self;
 
 	if (mutex_value->owner != g_pthread_self) {
 		return KERNEL_ERROR_EPERM;
@@ -3892,6 +3870,54 @@ int KYTY_SYSV_ABI KernelGettimeofday(KernelTimeval* tp) {
 	return KERNEL_ERROR_EINVAL;
 }
 
+namespace {
+
+struct HostUtcOffset {
+	int64_t seconds;
+	bool    summer_time;
+};
+
+// The host's offset from UTC (east positive) and its summer time flag at one moment.
+HostUtcOffset GetHostUtcOffset(int64_t utc_time) {
+	const auto host_time = static_cast<time_t>(utc_time);
+	struct tm  local {};
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	if (localtime_s(&local, &host_time) != 0) {
+		return {0, false};
+	}
+	return {static_cast<int64_t>(_mkgmtime(&local)) - utc_time, local.tm_isdst > 0};
+#else
+	if (localtime_r(&host_time, &local) == nullptr) {
+		return {0, false};
+	}
+	return {static_cast<int64_t>(local.tm_gmtoff), local.tm_isdst > 0};
+#endif
+}
+
+} // namespace
+
+// The host's offset is compared with three other points of the year. Where both the summer time
+// flag and the offset differ, the smaller offset is the standard one and the rest is summer time,
+// so a half-hour shift (Lord Howe Island) works too, and a permanent change of zone does not count
+// as summer time.
+HostTimeZone GetHostTimeZone(int64_t utc_time) {
+	constexpr int64_t LAST_HOST_TIME = 32503679999;
+	constexpr int64_t QUARTER_YEAR   = 91ll * 24 * 60 * 60;
+
+	const auto time   = std::clamp<int64_t>(utc_time, 0, LAST_HOST_TIME);
+	const auto offset = GetHostUtcOffset(time);
+	const auto step   = (time < 4 * QUARTER_YEAR ? QUARTER_YEAR : -QUARTER_YEAR);
+	for (int quarter = 1; quarter < 4; quarter++) {
+		const auto other = GetHostUtcOffset(time + quarter * step);
+		if (other.summer_time != offset.summer_time && other.seconds != offset.seconds) {
+			const auto standard = std::min(offset.seconds, other.seconds);
+			const auto summer   = std::max(offset.seconds, other.seconds);
+			return {standard, offset.seconds - standard, summer - standard};
+		}
+	}
+	return {offset.seconds, 0, 0};
+}
+
 int KYTY_SYSV_ABI KernelGettimezone(KernelTimezone* tz) {
 	// Hot path in Unity's time/date code.
 
@@ -3899,24 +3925,11 @@ int KYTY_SYSV_ABI KernelGettimezone(KernelTimezone* tz) {
 		return KERNEL_ERROR_EFAULT;
 	}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	TIME_ZONE_INFORMATION tzi {};
-	const DWORD           result = GetTimeZoneInformation(&tzi);
-
-	tz->tz_minuteswest = tzi.Bias;
-	tz->tz_dsttime     = (result == TIME_ZONE_ID_UNKNOWN ? DST_NONE : DST_MET);
-#else
-	const std::time_t now = std::time(nullptr);
-	std::tm           local_tm {};
-	std::tm           utc_tm {};
-	localtime_r(&now, &local_tm);
-	gmtime_r(&now, &utc_tm);
-	const auto local = std::mktime(&local_tm);
-	const auto utc   = std::mktime(&utc_tm);
-
-	tz->tz_minuteswest = static_cast<int32_t>((utc - local) / 60);
-	tz->tz_dsttime     = (local_tm.tm_isdst > 0 ? DST_MET : DST_NONE);
-#endif
+	// A console counts east of UTC despite the field's name: US Eastern in October reads -300 and
+	// 60 minutes of summer time, Central Europe in November 60 and 0.
+	const auto zone    = GetHostTimeZone(std::time(nullptr));
+	tz->tz_minuteswest = static_cast<int32_t>(zone.standard_sec / 60);
+	tz->tz_dsttime     = static_cast<int32_t>(zone.daylight_sec / 60);
 
 	return OK;
 }
@@ -4486,6 +4499,12 @@ int KYTY_SYSV_ABI pthread_cond_signal(LibKernel::PthreadCond* cond) {
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadCondSignal(cond));
 }
 
+int KYTY_SYSV_ABI pthread_cond_destroy(LibKernel::PthreadCond* cond) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadCondDestroy(cond));
+}
+
 int KYTY_SYSV_ABI pthread_cond_init(LibKernel::PthreadCond*           cond,
                                     const LibKernel::PthreadCondattr* attr) {
 	PRINT_NAME();
@@ -4587,6 +4606,18 @@ int KYTY_SYSV_ABI pthread_rwlock_unlock(LibKernel::PthreadRwlock* rwlock) {
 	// Hot path for some PS5 titles; per-call name logging can dominate runtime.
 
 	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockUnlock(rwlock));
+}
+
+int KYTY_SYSV_ABI pthread_rwlock_tryrdlock(LibKernel::PthreadRwlock* rwlock) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockTryrdlock(rwlock));
+}
+
+int KYTY_SYSV_ABI pthread_rwlock_trywrlock(LibKernel::PthreadRwlock* rwlock) {
+	PRINT_NAME();
+
+	return POSIX_PTHREAD_CALL(LibKernel::PthreadRwlockTrywrlock(rwlock));
 }
 
 int KYTY_SYSV_ABI pthread_rwlock_wrlock(LibKernel::PthreadRwlock* rwlock) {

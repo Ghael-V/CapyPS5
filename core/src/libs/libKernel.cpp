@@ -1938,6 +1938,32 @@ static int KYTY_SYSV_ABI KernelGetModuleInfoFromAddr(uint64_t addr, int n, Modul
 	return 0;
 }
 
+// sceKernelDebugOutText: the game's debug text goes to the Android log (tag CapyPS5-Debug), and to
+// the emulator log elsewhere.
+static int KYTY_SYSV_ABI KernelDebugOutText(int channel, const char* text) {
+	PRINT_NAME();
+
+	if (channel < 0) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	if (text == nullptr) {
+		return KERNEL_ERROR_EFAULT;
+	}
+
+	constexpr size_t  DEBUG_TEXT_LIMIT = 0x10000;
+	const auto*       nul = static_cast<const char*>(std::memchr(text, '\0', DEBUG_TEXT_LIMIT));
+	const size_t      len = (nul != nullptr ? static_cast<size_t>(nul - text) : DEBUG_TEXT_LIMIT);
+	const std::string copied(text, len);
+
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "CapyPS5-Debug", "[%d] %s", channel, copied.c_str());
+#else
+	LOGF("\t[debug:%d] %s", channel, copied.c_str());
+#endif
+
+	return OK;
+}
+
 static void KYTY_SYSV_ABI KernelDebugRaiseExceptionOnReleaseMode(int /*c1*/, int /*c2*/) {
 	PRINT_NAME();
 }
@@ -2677,8 +2703,8 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("1471ajPzxh0", Posix::pthread_rwlock_destroy);
 	LIB_FUNC("ytQULN-nhL4", Posix::pthread_rwlock_init);
 	LIB_FUNC("sIlRvQqsN2Y", Posix::pthread_rwlock_wrlock);
-	LIB_FUNC("SFxTMOfuCkE", LibKernel::PthreadRwlockTryrdlock);
-	LIB_FUNC("XhWHn6P5R7U", LibKernel::PthreadRwlockTrywrlock);
+	LIB_FUNC("SFxTMOfuCkE", Posix::pthread_rwlock_tryrdlock);
+	LIB_FUNC("XhWHn6P5R7U", Posix::pthread_rwlock_trywrlock);
 	LIB_FUNC("mqULNdimTn0", Posix::pthread_key_create);
 	LIB_FUNC("6BpEZuDT7YI", Posix::pthread_key_delete);
 	LIB_FUNC("WrOLvHU0yQM", Posix::pthread_setspecific);
@@ -3781,6 +3807,7 @@ LIB_DEFINE(InitLibKernel_1_FS) {
 	LIB_FUNC("1-LFLmRFxxM", FileSystem::KernelMkdir);
 	LIB_FUNC("naInUjYt3so", FileSystem::KernelRmdir);
 	LIB_FUNC("uWyW3v98sU4", FileSystem::KernelCheckReachability);
+	LIB_FUNC("fgIsQ10xYVA", FileSystem::KernelChmod);
 }
 
 // A PS4 Pro would answer 1; we present the base console.
@@ -3946,11 +3973,11 @@ LIB_DEFINE(InitLibKernel_1_Pthread) {
 	LIB_FUNC("6ULAa0fq4jA", LibKernel::PthreadRwlockInit);
 	LIB_FUNC("BB+kb08Tl9A", LibKernel::PthreadRwlockDestroy);
 	LIB_FUNC("Ox9i0c7L5w0", LibKernel::PthreadRwlockRdlock);
-	LIB_FUNC("iGjsr1WAtI0", LibKernel::PthreadRwlockRdlock);
+	LIB_FUNC("iGjsr1WAtI0", Posix::pthread_rwlock_rdlock);
 	LIB_FUNC("+L98PIbGttk", LibKernel::PthreadRwlockUnlock);
-	LIB_FUNC("EgmLo6EWgso", LibKernel::PthreadRwlockUnlock);
+	LIB_FUNC("EgmLo6EWgso", Posix::pthread_rwlock_unlock);
 	LIB_FUNC("mqdNorrB+gI", LibKernel::PthreadRwlockWrlock);
-	LIB_FUNC("sIlRvQqsN2Y", LibKernel::PthreadRwlockWrlock);
+	LIB_FUNC("sIlRvQqsN2Y", Posix::pthread_rwlock_wrlock);
 	LIB_FUNC("bIHoZCTomsI", LibKernel::PthreadRwlockTrywrlock);
 	LIB_FUNC("XD3mDeybCnk", LibKernel::PthreadRwlockTryrdlock);
 	LIB_FUNC("iPtZRWICjrM", LibKernel::PthreadRwlockTimedrdlock);
@@ -3963,7 +3990,7 @@ LIB_DEFINE(InitLibKernel_1_Pthread) {
 
 	LIB_FUNC("2Tb92quprl0", LibKernel::PthreadCondInit);
 	LIB_FUNC("g+PZd2hiacg", LibKernel::PthreadCondDestroy);
-	LIB_FUNC("RXXqi4CtF8w", LibKernel::PthreadCondDestroy);
+	LIB_FUNC("RXXqi4CtF8w", Posix::pthread_cond_destroy);
 	LIB_FUNC("WKAXJ4XBPQ4", LibKernel::PthreadCondWait);
 	LIB_FUNC("JGgj7Uvrl+A", LibKernel::PthreadCondBroadcast);
 	LIB_FUNC("kDh-NfxgMtE", LibKernel::PthreadCondSignal);
@@ -4099,6 +4126,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("iKJMWrAumPE", LibKernel::getargc);
 	LIB_FUNC("NNtFaKJbPt0", LibKernel::close);
 	LIB_FUNC("OMDRKKAZ8I4", LibKernel::KernelDebugRaiseException);
+	LIB_FUNC("9JYNqN6jAKI", LibKernel::KernelDebugOutText);
 	LIB_FUNC("Ou3iL1abvng", LibKernel::stack_chk_fail);
 	LIB_FUNC("p5EcQeEeJAE", LibKernel::KernelRtldSetApplicationHeapAPI);
 	LIB_FUNC("pB-yGZ2nQ9o", LibKernel::KernelSetThreadAtexitCount);

@@ -45,7 +45,8 @@ constexpr int32_t VIDEODEC2_ERROR_OVERSIZE_DECODE      = -2128805118; // 0x811d0
 
 constexpr uint32_t VIDEODEC2_RESOURCE_TYPE_COMPUTE = 1;
 constexpr uint32_t VIDEODEC2_CODEC_TYPE_AVC        = 1;
-constexpr size_t   VIDEODEC2_MIN_MEMORY_SIZE       = 16ull * 1024ull * 1024ull;
+constexpr size_t   VIDEODEC2_DEFAULT_FRAME_SIZE    = 16ull * 1024ull * 1024ull;
+constexpr size_t   VIDEODEC2_DECODER_MEMORY_SIZE   = 64ull * 1024ull;
 constexpr size_t   VIDEODEC2_COMPUTE_MEMORY_SIZE   = 0x495300;
 constexpr uint32_t VIDEODEC2_FRAME_FORMAT_DEFAULT  = 0;
 
@@ -370,7 +371,7 @@ static int32_t KYTY_SYSV_ABI ReleaseComputeQueue(Videodec2ComputeQueue compute_q
 static size_t FrameBufferSize(const Videodec2DecoderConfigInfo& config) {
 	const bool avc = config.codec_type == VIDEODEC2_CODEC_TYPE_AVC;
 	if (avc && (config.max_frame_width <= 0 || config.max_frame_height <= 0)) {
-		return VIDEODEC2_MIN_MEMORY_SIZE;
+		return VIDEODEC2_DEFAULT_FRAME_SIZE;
 	}
 	// Reserve the largest supported dimensions when the maximum is automatic.
 	const auto width =
@@ -402,11 +403,11 @@ static int32_t KYTY_SYSV_ABI QueryDecoderMemoryInfo(const Videodec2DecoderConfig
 		return validation_result;
 	}
 
-	memory_info->cpu_memory_size        = VIDEODEC2_MIN_MEMORY_SIZE;
+	memory_info->cpu_memory_size        = VIDEODEC2_DECODER_MEMORY_SIZE;
 	memory_info->cpu_memory             = nullptr;
-	memory_info->gpu_memory_size        = VIDEODEC2_MIN_MEMORY_SIZE;
+	memory_info->gpu_memory_size        = VIDEODEC2_DECODER_MEMORY_SIZE;
 	memory_info->gpu_memory             = nullptr;
-	memory_info->cpu_gpu_memory_size    = VIDEODEC2_MIN_MEMORY_SIZE;
+	memory_info->cpu_gpu_memory_size    = VIDEODEC2_DECODER_MEMORY_SIZE;
 	memory_info->cpu_gpu_memory         = nullptr;
 	memory_info->max_frame_buffer_size  = FrameBufferSize(*config);
 	memory_info->frame_buffer_alignment = 0x100;
@@ -434,9 +435,9 @@ static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* con
 		return validation_result;
 	}
 
-	if (memory_info->cpu_memory_size < VIDEODEC2_MIN_MEMORY_SIZE ||
-	    memory_info->gpu_memory_size < VIDEODEC2_MIN_MEMORY_SIZE ||
-	    memory_info->cpu_gpu_memory_size < VIDEODEC2_MIN_MEMORY_SIZE ||
+	if (memory_info->cpu_memory_size < VIDEODEC2_DECODER_MEMORY_SIZE ||
+	    memory_info->gpu_memory_size < VIDEODEC2_DECODER_MEMORY_SIZE ||
+	    memory_info->cpu_gpu_memory_size < VIDEODEC2_DECODER_MEMORY_SIZE ||
 	    memory_info->max_frame_buffer_size < FrameBufferSize(*config)) {
 		return VIDEODEC2_ERROR_MEMORY_SIZE;
 	}

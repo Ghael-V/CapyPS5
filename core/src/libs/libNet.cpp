@@ -13,6 +13,7 @@
 #include "loader/symbolDatabase.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -793,6 +794,7 @@ namespace EventQueue = LibKernel::EventQueue;
 constexpr int HTTP2_ERROR_INVALID_ID    = -2122641152; /* 0x817B1100 */
 constexpr int HTTP2_ERROR_BEFORE_SEND   = -2122641307; /* 0x817B1065 */
 constexpr int HTTP2_ERROR_TIMEOUT       = -2122641304; /* 0x817B1068 */
+constexpr int HTTP2_ERROR_ABORTED       = -2122641280; /* 0x817B1080 */
 constexpr int HTTP2_ERROR_NULL_POINTER  = -2122640859; /* 0x817B1225 */
 constexpr int HTTP2_ERROR_INVALID_VALUE = -2122640898; /* 0x817B11FE */
 
@@ -848,6 +850,7 @@ struct Http2Request {
 	size_t                                           read_offset  = 0;
 	int                                              async_result = HTTP2_ERROR_BEFORE_SEND;
 	int                                              async_event  = 0;
+	bool                                             aborted      = false;
 	Http2Options                                     options;
 };
 
@@ -869,9 +872,10 @@ struct Http2TriggerUserEventArgs {
 
 static_assert(sizeof(Http2TriggerUserEventArgs) == 32);
 
-static int g_http2_next_context_id  = 1;
-static int g_http2_next_template_id = 1;
-static int g_http2_next_request_id  = 1;
+static int              g_http2_next_context_id  = 1;
+static int              g_http2_next_template_id = 1;
+static int              g_http2_next_request_id  = 1;
+static std::atomic<int> g_http2_next_cookie_box_id {1};
 
 static std::map<int, Http2Context>  g_http2_contexts;
 static std::map<int, Http2Template> g_http2_templates;
@@ -1292,7 +1296,8 @@ static int KYTY_SYSV_ABI Http2SendRequest(int req_id, const void* post_data, siz
 		return HTTP2_ERROR_INVALID_ID;
 	}
 
-	request->second.send_result = HTTP2_ERROR_TIMEOUT;
+	request->second.send_result =
+	    request->second.aborted ? HTTP2_ERROR_ABORTED : HTTP2_ERROR_TIMEOUT;
 
 	return request->second.send_result;
 }
@@ -1323,7 +1328,8 @@ static int KYTY_SYSV_ABI Http2SendRequestAsync(int req_id, const void* post_data
 		return HTTP2_ERROR_INVALID_ID;
 	}
 
-	request->second.send_result  = HTTP2_ERROR_TIMEOUT;
+	request->second.send_result =
+	    request->second.aborted ? HTTP2_ERROR_ABORTED : HTTP2_ERROR_TIMEOUT;
 	request->second.async_result = request->second.send_result;
 	request->second.async_event  = 0;
 	Http2TriggerUserEvent(kqueue_option);
@@ -1531,6 +1537,54 @@ static int KYTY_SYSV_ABI Http2DeleteRequest(int req_id) {
 	return 0;
 }
 
+static int KYTY_SYSV_ABI Http2CreateCookieBox(int lib_http2_ctx_id, void* cookie_pool,
+                                              size_t cookie_pool_size) {
+	PRINT_NAME();
+
+	LOGF("\t lib_http2_ctx_id = %d\n"
+	     "\t cookie_pool      = 0x%016" PRIx64 "\n"
+	     "\t cookie_pool_size = %" PRIu64 "\n",
+	     lib_http2_ctx_id, reinterpret_cast<uint64_t>(cookie_pool),
+	     static_cast<uint64_t>(cookie_pool_size));
+
+	if (g_http2_contexts.find(lib_http2_ctx_id) == g_http2_contexts.end()) {
+		return HTTP2_ERROR_INVALID_ID;
+	}
+
+	return g_http2_next_cookie_box_id.fetch_add(1, std::memory_order_relaxed);
+}
+
+static int KYTY_SYSV_ABI Http2SetCookieBox(int id, int cookie_box_id) {
+	PRINT_NAME();
+
+	LOGF("\t id            = %d\n"
+	     "\t cookie_box_id = %d\n",
+	     id, cookie_box_id);
+
+	if (GetHttp2Options(id) == nullptr || cookie_box_id <= 0) {
+		return HTTP2_ERROR_INVALID_ID;
+	}
+
+	return OK;
+}
+
+static int KYTY_SYSV_ABI Http2AbortRequest(int req_id) {
+	PRINT_NAME();
+
+	LOGF("\t req_id = %d\n", req_id);
+
+	auto request = g_http2_requests.find(req_id);
+	if (request == g_http2_requests.end()) {
+		return HTTP2_ERROR_INVALID_ID;
+	}
+
+	request->second.aborted      = true;
+	request->second.send_result  = HTTP2_ERROR_ABORTED;
+	request->second.async_result = HTTP2_ERROR_ABORTED;
+
+	return OK;
+}
+
 LIB_DEFINE(InitNet_1_Http2) {
 	LIB_FUNC("3JCe3lCbQ8A", LibHttp2::Http2Init);
 	LIB_FUNC("YiBUtz-pGkc", LibHttp2::Http2Term);
@@ -1563,6 +1617,9 @@ LIB_DEFINE(InitNet_1_Http2) {
 	LIB_FUNC("bGN-6zbo7ms", LibHttp2::Http2ReadDataAsync);
 	LIB_FUNC("c8D9qIjo8EY", LibHttp2::Http2DeleteRequest);
 	LIB_FUNC("MOp-AUhdfi8", LibHttp2::Http2WaitAsync);
+	LIB_FUNC("N4UfjvWJsMw", LibHttp2::Http2CreateCookieBox);
+	LIB_FUNC("jrVHsKCXA0g", LibHttp2::Http2SetCookieBox);
+	LIB_FUNC("IZ-qjhRqvjk", LibHttp2::Http2AbortRequest);
 }
 
 } // namespace LibHttp2

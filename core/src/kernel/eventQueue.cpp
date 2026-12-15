@@ -96,6 +96,15 @@ void KernelEqueuePrivate::Close() {
 	m_cond_var.SignalAll();
 }
 
+// `debug.capy.equeue_trigger_order` (default 1): report events in the order they were triggered,
+// as a PS5 does (firmware 13.590.001, and FreeBSD's knote_enqueue): an event goes behind the others
+// when it is triggered while idle, and one that stays triggered goes behind them once reported.
+// 0 reports them in the order they were added, as before.
+static bool TriggerOrderEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.equeue_trigger_order", 1);
+	return enabled.Get() != 0;
+}
+
 int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 	Common::LockGuard lock(m_mutex);
 
@@ -106,11 +115,14 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 
 	TriggerExpiredTimers(MonotonicTimeNs());
 
-	int ret = 0;
+	const bool                   trigger_order = TriggerOrderEnabled();
+	int                          ret           = 0;
+	std::list<KernelEqueueEvent> levels;
 
 	for (auto it = m_events.begin(); it != m_events.end();) {
 		auto& event = *it;
 		bool  erase = false;
+		bool  level = false;
 		while (event.triggered) {
 			ev[ret++] = event.event;
 			if ((event.event.flags & EV_ONESHOT) != 0) {
@@ -132,6 +144,7 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 				event.triggered = true;
 			} else {
 				// A persistent level is delivered again by the next wait, not this batch.
+				level = event.triggered;
 				break;
 			}
 
@@ -139,11 +152,18 @@ int KernelEqueuePrivate::GetTriggeredEvents(KernelEvent* ev, int num) {
 				break;
 			}
 		}
-		it = (erase ? m_events.erase(it) : std::next(it));
+		const auto next = std::next(it);
+		if (erase) {
+			m_events.erase(it);
+		} else if (level && trigger_order) {
+			levels.splice(levels.end(), m_events, it);
+		}
+		it = next;
 		if (ret >= num) {
 			break;
 		}
 	}
+	m_events.splice(m_events.end(), levels);
 
 	return ret;
 }
@@ -252,12 +272,16 @@ int KernelEqueuePrivate::TriggerEvent(uintptr_t ident, int16_t filter, void* tri
 		return e.event.ident == ident && e.event.filter == filter;
 	});
 	if (it != m_events.end()) {
-		auto& event = *it;
+		auto&      event = *it;
+		const bool idle  = !event.triggered;
 
 		if (event.filter.trigger_func != nullptr) {
 			event.filter.trigger_func(&event, trigger_data);
 		} else {
 			event.triggered = true;
+		}
+		if (idle && TriggerOrderEnabled()) {
+			m_events.splice(m_events.end(), m_events, it);
 		}
 
 		m_cond_var.SignalAll();
