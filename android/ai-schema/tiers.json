@@ -13,16 +13,18 @@
   "cpu_fill", "gpu_indirect", "gpu_fast_cores", "poll_backoff", "yield_us",
   "ngs2_custom_output_fallback", "ngs2_filters", "ngs2_limiter", "ngs2_repeats_extra",
   "ngs2_voice_index_fallback", "ngs2_at9_delay", "audio2_push_unreserved",
-  "tso"
+  "tso",
+  "appmsg_block_receive", "audio2_advance_blocks", "avplayer_eof_events", "direct_readback", "dispatch_indirect_sanitize", "ended_wave_barrier", "equeue_trigger_order", "fetch_offset_once", "fresh_backing", "gfx7_volume_pairs", "half_border_point_edge", "htile_handover", "indirect_table_cap", "net_wait_signals", "ngs2_starved_empty", "replaced_image_budget", "select_forwarding", "sema_fifo_signal", "texture_own_extent", "trophy2_lenient_register", "unreached_image_null", "wave32_lane_word", "zero_stride_payload"
  ],
  "risky": [
   "function_table_calls", "ordered_count",
   "direct_mem_mb", "clip_reserve", "address_fold", "guest_native", "fex_host_features", "guest_read_cache",
   "stream_mb", "read_ahead_kb", "write_fault_kb", "event_barriers", "defer_write_barrier", "rp_mode",
   "pix_center", "kill_mode", "fp_preserve", "exact_denorm", "exact_minmax", "loop_budget", "loop_cap",
-  "wait_us", "ts_scale", "scaled_dispatch", "prefetch", "audio2_openal"
+  "wait_us", "ts_scale", "scaled_dispatch", "prefetch", "audio2_openal",
+  "bda_sparse", "link_loose_exports", "nid_fallback_cross_lib", "tls_import_relocs", "munmap_holes"
  ],
- "preference": ["fps_limit", "frame_gen", "language", "audio_3d"],
+ "preference": ["fps_limit", "frame_gen", "language", "audio_3d", "upscaler", "sharpen", "aa", "pp_off"],
  "never_reasons": {
   "flip_drain_commands": "debug kill-switch for the flip-wait command drain; no per-game reason to change it",
   "rdrand": "exposes RDRAND/RDSEED to the guest; CPUID visibility change, not a per-game fix",
@@ -162,6 +164,34 @@
   "ts_scale": "GPU timestamps advance N times faster, so games that size rendering from GPU time see a slower GPU.",
   "scaled_dispatch": "Downscale full-screen compute grids with the resolution scale. Experimental; no tested game qualified.",
   "prefetch": "Prefetch pipelines for queued graphics submissions.",
-  "audio2_openal": "Render AudioOut2 objects through OpenAL Soft (3D audio objects)."
+  "audio2_openal": "Render AudioOut2 objects through OpenAL Soft (3D audio objects).",
+  "appmsg_block_receive": "Receiving an app message with none pending blocks, as on a console, while still answering the game's own thread suspends. On by default. Off returns 'no message' at once, as before.",
+  "audio2_advance_blocks": "AudioOut2: every advance keeps the PCM and attributes the ports had at that moment and a push plays them in order. On by default: fixes skipped or repeated audio blocks. Off plays only the latest PCM.",
+  "avplayer_eof_events": "When a video that does not loop reaches its end, report the end events some engines wait for. On by default: intro videos that never finish then continue. Off if a game skips or restarts videos.",
+  "direct_readback": "When the CPU reads data the GPU wrote, copy it straight from GPU memory after its writer finishes instead of queueing a copy behind all later work. On by default: shorter stalls. Off if a game reads stale data.",
+  "dispatch_indirect_sanitize": "Clamp GPU-generated compute group counts the device cannot run to zero instead of sending them. On by default: avoids GPU crashes (device lost). Off restores the raw counts.",
+  "ended_wave_barrier": "Compute shaders: a wave that ends early still takes part in its workgroup's later barriers, as on the console. On by default: avoids GPU hangs. Off if a game shows broken compute effects.",
+  "equeue_trigger_order": "Report kernel events in the order they were triggered, as a PS5 does. On by default. Off reports them in the order they were added, as before, if a game hangs waiting for an event.",
+  "fetch_offset_once": "Vertex fetches turned into host vertex inputs add the draw's start vertex and instance once, not twice. On by default: fixes stretched or misplaced geometry. Off restores the old offsets.",
+  "fresh_backing": "Upload guest memory with a plain copy from its backing store instead of a slower kernel call. On by default: less CPU time on uploads. Off only to diagnose upload corruption.",
+  "gfx7_volume_pairs": "PS4 games: a texture bound both as a volume and as a layered 2D texture keeps one image for each instead of rebuilding them on every switch. On by default: less GPU work. Off restores the replacement.",
+  "half_border_point_edge": "Half-border texture clamping with point filtering reads the edge texel, as measured on hardware. On by default: fixes dark or colored edges. Off restores the border color.",
+  "htile_handover": "When a depth surface is used with two formats, its pending fast clears move to the replacing image. On by default: fixes depth buffers that keep old contents. Off hands over only shared ranges.",
+  "indirect_table_cap": "Shaders that index a texture table without a known size read a capped table instead of being rejected. On by default: fixes shaders that failed to build. Off restores the rejection.",
+  "net_wait_signals": "Threads waiting on the network still answer the game's thread suspend requests. On by default: fixes freezes in games whose memory collector stops all threads. Off restores the old waits.",
+  "ngs2_starved_empty": "NGS2: a playing voice that ran out of queued audio also reports 'empty', as on a PS5. On by default: games queue more audio in time. Off reports it as playing, as before.",
+  "replaced_image_budget": "Wait for the GPU to release replaced textures when too many pile up. On by default: avoids running out of GPU memory. Off never waits.",
+  "select_forwarding": "Shader compiler: forward guarded selects into the operations they feed. On by default: fixes wrong values in some shaders. Off keeps the selects in front, as before.",
+  "sema_fifo_signal": "A semaphore signal wakes waiters in queue order, as measured on a PS5. On by default. Off wakes any later waiter that fits, as before, if a game stalls.",
+  "texture_own_extent": "A texture requested with another size than the cached image gets an image of its own. On by default: fixes garbage or flickering textures. Off reuses the cached image.",
+  "trophy2_lenient_register": "Trophy registration succeeds even when the trophy package cannot be read. On by default: games that stop on a trophy error continue. Off reports the error.",
+  "unreached_image_null": "Images a shader can never reach are bound as empty instead of to a guessed texture. On by default: fixes wrong textures. Off binds them to the source texture.",
+  "wave32_lane_word": "Shaders written for 32-lane waves keep correct lane masks when the GPU runs them in wider subgroups. On by default: fixes broken effects. Off restores the old masks.",
+  "zero_stride_payload": "Vertex reads from zero-stride buffers bind the whole payload. On by default: fixes missing or broken geometry. Off binds only the record count.",
+  "bda_sparse": "Back the GPU address table only where buffers are registered (sparse memory). On by default where the driver supports it: saves memory. Off keeps the full dense table; may fail to start on some drivers.",
+  "link_loose_exports": "The loader binds an import to an export whose symbol type differs. On by default: games that failed to link start. Off requires an exact match and may stop a game at launch.",
+  "nid_fallback_cross_lib": "When a library lacks a function, bind the same function from another library. On by default. Off refuses those binds and can stop a game at launch.",
+  "tls_import_relocs": "The loader resolves thread-local variables imported from other modules. On by default: games that stopped at launch start. Off restores the old handling, which stops on them.",
+  "munmap_holes": "Unmapping memory skips pages that were never mapped, as measured on a PS5. On by default. Off restores the old errors, which can stop a game."
  }
 }
