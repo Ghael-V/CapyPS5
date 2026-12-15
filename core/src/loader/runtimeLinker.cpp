@@ -1707,14 +1707,42 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 			const auto* main_program  = m_programs.empty() ? nullptr : m_programs.front();
 			const bool  modules_first = main_program != nullptr && main_program->elf != nullptr &&
 			                           !main_program->elf->IsNextGen();
-			if (modules_first) {
-				rec = find_in_programs();
-			}
-			if (rec == nullptr && m_symbols != nullptr) {
-				rec = m_symbols->Find(sr);
-			}
-			if (rec == nullptr && !modules_first) {
-				rec = find_in_programs();
+			const auto find_exact = [&]() -> const SymbolRecord* {
+				const SymbolRecord* found = nullptr;
+				if (modules_first) {
+					found = find_in_programs();
+				}
+				if (found == nullptr && m_symbols != nullptr) {
+					found = m_symbols->Find(sr);
+				}
+				if (found == nullptr && !modules_first) {
+					found = find_in_programs();
+				}
+				return found;
+			};
+			rec = find_exact();
+
+			// An export and its import can disagree on the symbol type (an untyped export of a
+			// game's own module, a typed import of an HLE function): any non-TLS type satisfies
+			// another. `debug.capy.link_loose_exports 0` keeps the exact match only.
+			// Adapted from AnyPS5 7e5700d2e3 (AnyPS5 contributors).
+			static Common::DebugFlags::CachedValue loose_exports("debug.capy.link_loose_exports", 1);
+			if (rec == nullptr && loose_exports.Get() != 0 &&
+			    (type == SymbolType::Func || type == SymbolType::Object || type == SymbolType::NoType)) {
+				for (const auto other: {SymbolType::Func, SymbolType::Object, SymbolType::NoType}) {
+					if (other == type) {
+						continue;
+					}
+					sr.type = other;
+					rec     = find_exact();
+					if (rec != nullptr) {
+						LOGF("Link: %s (%s) bound to the %s export %s\n", name.c_str(),
+						     std::string(magic_enum::enum_name(type)).c_str(),
+						     std::string(magic_enum::enum_name(other)).c_str(), rec->name.c_str());
+						break;
+					}
+				}
+				sr.type = type;
 			}
 
 			if (rec == nullptr) {
@@ -2492,6 +2520,18 @@ const LibraryId* RuntimeLinker::FindLibrary(const Program& program, const std::s
 	return nullptr;
 }
 
+// A symbol the module defines. Code linked at offset 0 (PS4 libc.prx, game-own modules) has an
+// export at st_value 0, which the value alone took for an import; the section index tells them
+// apart. `debug.capy.link_loose_exports 0` goes back to the value test.
+// Adapted from AnyPS5 dbfb4d1190 (AnyPS5 contributors).
+static bool IsDefinedSymbol(const Elf64_Sym& sym) {
+	static Common::DebugFlags::CachedValue loose_exports("debug.capy.link_loose_exports", 1);
+	if (sym.st_value != 0) {
+		return true;
+	}
+	return loose_exports.Get() != 0 && sym.st_shndx != SHN_UNDEF;
+}
+
 void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2524,7 +2564,7 @@ void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 
 				if (l != nullptr && m != nullptr && (bind == STB_GLOBAL || bind == STB_WEAK) &&
 				    (type == STT_FUNC || type == STT_OBJECT || type == STT_NOTYPE) &&
-				    is_export == (sym->st_value != 0)) {
+				    is_export == IsDefinedSymbol(*sym)) {
 					SymbolResolve sr {};
 					sr.name                 = ids.at(0);
 					sr.library              = l->name;

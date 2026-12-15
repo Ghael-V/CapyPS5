@@ -142,6 +142,8 @@ constexpr uint8_t STT_NOTYPE = 0;
 constexpr uint8_t STT_OBJECT = 1;
 constexpr uint8_t STT_FUNC   = 2;
 
+constexpr Elf64_Half SHN_UNDEF = 0;
+
 #pragma pack(1)
 
 struct SelfHeader {
