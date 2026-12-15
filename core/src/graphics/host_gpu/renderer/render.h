@@ -9,6 +9,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
+#include "graphics/host_gpu/renderer/dispatchArguments.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
@@ -260,6 +261,8 @@ private:
 	// because earlier, still executing command buffers may read them.
 	std::unique_ptr<Buffer>              m_mesh_output;
 	std::vector<std::unique_ptr<Buffer>> m_retired_mesh_outputs;
+	// Checks indirect dispatch group counts on the GPU (`debug.capy.dispatch_indirect_sanitize`).
+	std::unique_ptr<DispatchArgumentSanitizer> m_dispatch_arguments;
 
 	friend class CommandProcessor;
 	friend struct RenderExecutorTestAccess;

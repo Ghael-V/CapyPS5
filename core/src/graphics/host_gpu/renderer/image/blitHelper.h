@@ -33,6 +33,9 @@ public:
 	// same format and extent (KytyPS5 pull request #2650).
 	void CopyFirstSample(Image& source, Image& destination, uint32_t base_layer,
 	                     uint32_t layer_count);
+	// Copies every sample of a multisampled image into one of another format with the same sample
+	// count (KytyPS5 pull request #2768): color through same-size uint formats, depth by value.
+	void CopyMsaa(Image& source, Image& destination);
 
 private:
 	enum class Pass : uint8_t {
@@ -40,6 +43,10 @@ private:
 		FirstSampleFloat,
 		FirstSampleUint,
 		FirstSampleSint,
+		MsaaUintToUint,
+		MsaaFloatToUint,
+		MsaaUintToDepth,
+		MsaaFloatToDepth,
 	};
 
 	struct PipelineKey {
@@ -65,6 +72,8 @@ private:
 	vk::ShaderModule        m_fragment_shader   = nullptr;
 	// Float, uint and sint first-sample copies, in Pass order.
 	std::array<vk::ShaderModule, 3> m_first_sample_shaders {};
+	// Multisampled cross-format copies, in Pass order.
+	std::array<vk::ShaderModule, 4> m_ms_copy_shaders {};
 	std::vector<Pipeline>   m_pipelines;
 };
 

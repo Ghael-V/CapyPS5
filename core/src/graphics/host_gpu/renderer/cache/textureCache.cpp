@@ -35,6 +35,7 @@
 #include <limits>
 #include <mutex>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -183,7 +184,34 @@ constexpr uint64_t NumFramesBeforeRemoval = 32;
 		case vk::Format::eR32Sfloat:
 		case vk::Format::eR32G32Sfloat:
 		case vk::Format::eR32G32B32A32Sfloat:
-		case vk::Format::eB10G11R11UfloatPack32: break;
+		case vk::Format::eB10G11R11UfloatPack32:
+		case vk::Format::eR8Snorm:
+		case vk::Format::eR8G8Snorm:
+		case vk::Format::eR8G8B8A8Snorm:
+		case vk::Format::eB8G8R8A8Snorm:
+		case vk::Format::eA2B10G10R10SnormPack32:
+		case vk::Format::eR16Snorm:
+		case vk::Format::eR16G16Snorm:
+		case vk::Format::eR16G16B16A16Snorm:
+		case vk::Format::eR8Uint:
+		case vk::Format::eR8G8Uint:
+		case vk::Format::eR8G8B8A8Uint:
+		case vk::Format::eA2B10G10R10UintPack32:
+		case vk::Format::eR16Uint:
+		case vk::Format::eR16G16Uint:
+		case vk::Format::eR16G16B16A16Uint:
+		case vk::Format::eR32Uint:
+		case vk::Format::eR32G32Uint:
+		case vk::Format::eR32G32B32A32Uint:
+		case vk::Format::eR8Sint:
+		case vk::Format::eR8G8Sint:
+		case vk::Format::eR8G8B8A8Sint:
+		case vk::Format::eR16Sint:
+		case vk::Format::eR16G16Sint:
+		case vk::Format::eR16G16B16A16Sint:
+		case vk::Format::eR32Sint:
+		case vk::Format::eR32G32Sint:
+		case vk::Format::eR32G32B32A32Sint: break;
 		default: return false;
 	}
 	const float          rgb   = (code & 0x80u) != 0 ? 1.0f : 0.0f;
@@ -202,6 +230,7 @@ constexpr uint64_t NumFramesBeforeRemoval = 32;
 	switch (format) {
 		case vk::Format::eB8G8R8A8Unorm:
 		case vk::Format::eB8G8R8A8Srgb:
+		case vk::Format::eB8G8R8A8Snorm:
 		case vk::Format::eA2R10G10B10UnormPack32:
 		case vk::Format::eA1R5G5B5UnormPack16:
 		case vk::Format::eR5G6B5UnormPack16: std::swap(channels[0], channels[2]); break;
@@ -211,6 +240,16 @@ constexpr uint64_t NumFramesBeforeRemoval = 32;
 		default: break;
 	}
 	clear.float32 = channels;
+	// An integer channel cleared to 1 holds its largest value (as radv encodes such clears).
+	const std::string_view numeric = vk::componentNumericFormat(format, 0);
+	if (numeric == "UINT" || numeric == "SINT") {
+		for (uint8_t i = 0; i < components; i++) {
+			const auto component  = vk::packed(format) != 0 ? components - 1 - i : i;
+			const auto value_bits = vk::componentBits(format, static_cast<uint8_t>(component)) -
+			                        (numeric == "SINT" ? 1u : 0u);
+			clear.uint32[i]       = channels[i] != 0.0f ? UINT32_MAX >> (32u - value_bits) : 0u;
+		}
+	}
 	return true;
 }
 
@@ -524,21 +563,39 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	m_download_images.erase(id);
 	m_pending_read_track.erase(id);
-	if (image->info.HasMetadata()) {
-		const auto metadata = m_surface_metas.find(image->info.metadata.range.address);
-		if (metadata != m_surface_metas.end() &&
-		    image->info.metadata.kind == ImageMetadataKind::Htile &&
-		    metadata->second.type == MetaDataInfo::Type::HTile && metadata->second.owner == id) {
-			// A later binding may have reused this address for another metadata type, and only
-			// the last image to acquire an HTile range releases its clear state.
-			m_surface_metas.erase(metadata);
-		}
+	if (image->info.IsDepth()) {
+		// Only the last image to acquire an HTile range releases its clear state; a depth image
+		// also owns the ranges of the depth images it replaced. A later binding may have reused an
+		// address for another metadata type.
+		std::erase_if(m_surface_metas, [id](const auto& metadata) {
+			return metadata.second.type == MetaDataInfo::Type::HTile && metadata.second.owner == id;
+		});
 	}
 	UnregisterImage(id);
 	if (m_scheduler.Active()) {
-		m_scheduler.DeferRelease([this, id] { m_slot_images.erase(id); });
+		// Counted until released: a game that replaces many images between waits can otherwise
+		// fill the GPU memory with images recorded work no longer reads (ReleaseRetiredImages).
+		const auto size = image->AccountedSize();
+		m_retired_memory.fetch_add(size, std::memory_order_relaxed);
+		m_scheduler.DeferRelease([this, id, size] {
+			m_retired_memory.fetch_sub(size, std::memory_order_relaxed);
+			m_slot_images.erase(id);
+		});
 	} else {
 		m_slot_images.erase(id);
+	}
+}
+
+void TextureCache::ReleaseRetiredImages() {
+	// `setprop debug.capy.replaced_image_budget 0`: never wait for the GPU to release them.
+	static Common::DebugFlags::CachedValue budget("debug.capy.replaced_image_budget", 1);
+	if (budget.Get() != 0 && m_scheduler.Active() &&
+	    m_retired_memory.load(std::memory_order_relaxed) > m_pressure_gc_memory / 4u) {
+		Common::DebugFlags::NoteOnce("CapyPS5-Gc", 0x7265746972656400ull,
+		                             "replaced images awaiting release hold %llu MiB: waiting for the GPU",
+		                             static_cast<unsigned long long>(
+		                                 m_retired_memory.load(std::memory_order_relaxed) >> 20u));
+		m_scheduler.Finish();
 	}
 }
 
@@ -1211,10 +1268,10 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 	     depth_color_copy);
 	if (direct_copy) {
 		destination.CopyImage(source);
+	} else if (source.backing.samples != 1 || destination.backing.samples != 1) {
+		// A buffer cannot hold samples (CopyD16 included): a fragment pass copies each one.
+		m_blit_helper.CopyMsaa(source, destination);
 	} else if (!CopyD16(destination, source)) {
-		if (source.backing.samples != 1 || destination.backing.samples != 1) {
-			EXIT("TextureCache: cross-format multisample image copy is unsupported\n");
-		}
 		auto& copy_buffer = m_buffer_cache.GetUtilityBuffer(MemoryUsage::DeviceLocal);
 		destination.CopyImageWithBuffer(source, copy_buffer, m_tiler);
 	}
@@ -1384,9 +1441,19 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 			           {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}, clear);
 		}
 	}
-	// Deleting the owner of an HTile range erases its clear state. When the replacement uses the
-	// same range, it takes ownership first, so a pending fast clear still reaches its next pass.
-	if (cached.info.metadata.kind == ImageMetadataKind::Htile &&
+	// Deleting the owner of an HTile range erases its clear state. A depth replacement takes over
+	// every range of the cached image first: EA SPORTS UFC 6 binds one surface as D32 with one
+	// HTile and as D32S8 with another and clears each while the other format is bound, so each
+	// switch replaced the image and dropped the other HTile's pending clear.
+	// `setprop debug.capy.htile_handover 0` hands over only a range both images use, as before.
+	static Common::DebugFlags::CachedValue htile_handover("debug.capy.htile_handover", 1);
+	if (htile_handover.Get() != 0 && info.IsDepth()) {
+		for (auto& [address, surface_meta]: m_surface_metas) {
+			if (surface_meta.type == MetaDataInfo::Type::HTile && surface_meta.owner == cached_id) {
+				surface_meta.owner = replacement_id;
+			}
+		}
+	} else if (cached.info.metadata.kind == ImageMetadataKind::Htile &&
 	    replacement.info.metadata.kind == ImageMetadataKind::Htile &&
 	    replacement.info.metadata.range.address == cached.info.metadata.range.address) {
 		const auto metadata = m_surface_metas.find(cached.info.metadata.range.address);
@@ -1401,7 +1468,9 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		const bool copy_supported =
 		    cached.backing.samples == 1 || cached.backing.format == replacement.backing.format ||
 		    (!cached.info.IsDepth() && !replacement.info.IsDepth() &&
-		     ImageViewOps::FormatsCompatible(cached.backing.format, replacement.backing.format));
+		     ImageViewOps::FormatsCompatible(cached.backing.format, replacement.backing.format)) ||
+		    // BlitHelper::CopyMsaa converts multisampled depth by value.
+		    (cached.info.IsDepth() && replacement.info.IsDepth());
 		if (copy_supported) {
 			// The copy covers only the cached extent. A larger replacement first loads the guest
 			// bytes, so texels outside the overlap hold guest contents rather than undefined data.
@@ -1560,6 +1629,38 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		}
 		if (requested.type != cached.info.type) {
 			return {merged_id};
+		}
+		// A view has the extent of its image, and the shader sees it in size queries, normalized
+		// coordinates and edge clamping. Saros binds its bloom chain at 808x456 once and at
+		// 800x456 later: the narrower texture read texels the game never wrote (Inf/NaN for the
+		// rest of the session). A texture or storage request with another extent gets an image
+		// of its own; the cached contents go through guest memory. Render targets keep the cached
+		// image (they draw into a part of it), as do images this draw already binds and images
+		// whose guest bytes may have changed since the GPU wrote them.
+		// `setprop debug.capy.texture_own_extent 0` keeps the view of the cached image.
+		static Common::DebugFlags::CachedValue own_extent("debug.capy.texture_own_extent", 1);
+		const bool other_extent =
+		    requested.extent != cached.info.extent && compatible_format &&
+		    requested.resources == cached.info.resources &&
+		    (requested.IsVolume() || requested.data.size == cached.info.data.size);
+		if (own_extent.Get() != 0 && !merged_id && other_extent && !cached.binding.is_bound &&
+		    !cached.binding.is_target && !(cached.IsGpuModified() && cached.IsMaybeCpuDirty()) &&
+		    (binding == BindingType::Texture || binding == BindingType::Storage) &&
+		    CanDownload(cached)) {
+			Common::DebugFlags::NoteOnce("CapyPS5-Tex", requested.data.address ^ 0x657874656e74ull,
+			                             "texture 0x%llx %ux%ux%u over a %ux%ux%u image: own image",
+			                             static_cast<unsigned long long>(requested.data.address),
+			                             requested.extent.width, requested.extent.height,
+			                             requested.extent.depth, cached.info.extent.width,
+			                             cached.info.extent.height, cached.info.extent.depth);
+			// A guest write to an edge page shared with other data marks the image CPU-dirty, so
+			// it is kept rather than overwritten by the image's GPU bytes.
+			MarkDirtyIfEdgesModified(cached);
+			if (cached.SafeToDownload() && !cached.info.HasStencil()) {
+				(void)PublishToBuffer(cached);
+			}
+			FreeImage(cached_id);
+			return {};
 		}
 		if (requested.pixel_format != cached.info.pixel_format ||
 		    requested.data.size <= cached.info.data.size) {
@@ -2041,7 +2142,12 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		}
 		std::vector<uint8_t> bytes(slice_size);
 		if (!LibKernel::Memory::TryReadBacking(address, bytes.data(), bytes.size())) {
-			EXIT("TextureCache: failed to read color metadata slice\n");
+			// Only part of the slice is mapped: a fast clear cannot cover it, so the contents stand.
+			Common::DebugFlags::NoteOnce("CapyPS5-Meta", (address >> 12u) ^ 0x70617274ull,
+			                             "color metadata slice 0x%llx size=%llu is partly mapped: no fast clear",
+			                             static_cast<unsigned long long>(address),
+			                             static_cast<unsigned long long>(slice_size));
+			continue;
 		}
 		if (!std::all_of(bytes.begin(), bytes.end(), [code](uint8_t byte) { return byte == code; })) {
 			continue;

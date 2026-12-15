@@ -2405,7 +2405,9 @@ KYTY_CP_OP_PARSER(CpOpReleaseMem) {
 		return payload_len;
 	}
 
-	if (release_dst == ReleaseMemDstMemory && dst_gpu_addr == nullptr) {
+	// A null destination writes nothing (Agc clears it for interrupt-only releases), whatever the
+	// destination cache.
+	if (dst_gpu_addr == nullptr) {
 		if (eop_event_type != 0x28 || gcr_cntl != 0) {
 			cp.EmitReleaseBarrier();
 		}

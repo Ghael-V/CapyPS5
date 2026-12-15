@@ -2117,10 +2117,10 @@ uint32_t* KYTY_SYSV_ABI AgcCbReleaseMem(CommandBuffer* buf, uint8_t action, uint
 	}
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	EXIT_NOT_IMPLEMENTED(dst > 1);
-	EXIT_NOT_IMPLEMENTED(data_sel != 0 && data_sel != 1 && data_sel != 2 && data_sel != 3 &&
-	                     data_sel != 5);
-	EXIT_NOT_IMPLEMENTED((interrupt & 0x7u) > 4);
+	// The console writer masks its arguments instead of rejecting them (destinations and data
+	// selectors the command processor does not know are ignored there).
+	data_sel &= 0x7u;
+	interrupt &= 0x7u;
 
 	auto* cmd = buf->AllocateDW(8);
 
@@ -2138,12 +2138,15 @@ uint32_t* KYTY_SYSV_ABI AgcCbReleaseMem(CommandBuffer* buf, uint8_t action, uint
 	auto packet_data   = data;
 	// A null address is legal: Unity fills it later with QueueEndOfPipeActionPatchAddress, so the
 	// data must survive (zeroing it made every such release write 0 and its wait time out).
-	if ((data_sel & 0x7u) == 0u) {
+	// An interrupt-only release (selector 4) writes nothing: the console clears address and data.
+	if (data_sel == 0u || interrupt == 4u) {
 		address_value = 0;
 		packet_data   = 0;
-	} else if ((data_sel & 0x7u) == 5u) {
+	} else if (data_sel == 5u) {
 		packet_data = static_cast<uint64_t>(gds_offset) | (static_cast<uint64_t>(gds_size) << 16u);
 	}
+	// 64-bit releases (selectors 2 and 3) keep an 8-byte aligned destination.
+	address_value &= ~uint64_t {data_sel == 2u || data_sel == 3u ? 7u : 3u};
 
 	const uint32_t packet_action      = static_cast<uint32_t>(action) & 0x3fu;
 	const uint32_t packet_event_index = (action >= 0x2fu ? 6u : 5u);
@@ -2154,7 +2157,7 @@ uint32_t* KYTY_SYSV_ABI AgcCbReleaseMem(CommandBuffer* buf, uint8_t action, uint
 	cmd[2] = ((static_cast<uint32_t>(dst) & 0x3u) << 16u) |
 	         ((static_cast<uint32_t>(interrupt) & 0x7u) << 24u) |
 	         ((static_cast<uint32_t>(data_sel) & 0x7u) << 29u);
-	cmd[3] = static_cast<uint32_t>(address_value & 0xfffffffcu);
+	cmd[3] = static_cast<uint32_t>(address_value & 0xffffffffu);
 	cmd[4] = static_cast<uint32_t>((address_value >> 32u) & 0xffffffffu);
 	cmd[5] = static_cast<uint32_t>(packet_data & 0xffffffffu);
 	cmd[6] = static_cast<uint32_t>((packet_data >> 32u) & 0xffffffffu);
@@ -4729,10 +4732,10 @@ bool KYTY_SYSV_ABI AgcDriverIsCaptureInProgress() {
 	return false;
 }
 
-int KYTY_SYSV_ABI AgcDriverUnknownU9ueyEhSkF4() {
+int KYTY_SYSV_ABI AgcDriverRegisterDefaultOwner() {
 	PRINT_NAME();
 
-	return static_cast<int>(0x8a6c9018u);
+	return OK;
 }
 
 } // namespace Gen5Driver

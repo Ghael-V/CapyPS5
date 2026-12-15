@@ -8,6 +8,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
+#include "common/threads.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 
@@ -23,6 +24,8 @@ namespace {
 constexpr size_t WATCHES_INITIAL_RESERVE = 0x4000;
 constexpr size_t WATCHES_RESERVE_CHUNK   = 0x1000;
 
+constexpr uint64_t SPARSE_CHUNK_SIZE = 1ull << 20u;
+
 [[nodiscard]] VmaAllocationCreateFlags AllocationFlags(MemoryUsage usage) {
 	switch (usage) {
 		case MemoryUsage::Upload:
@@ -31,7 +34,8 @@ constexpr size_t WATCHES_RESERVE_CHUNK   = 0x1000;
 			       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 		case MemoryUsage::Download:
 			return VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
-		case MemoryUsage::DeviceLocal: return {};
+		case MemoryUsage::DeviceLocal:
+		case MemoryUsage::Sparse: return {};
 	}
 	return {};
 }
@@ -39,6 +43,7 @@ constexpr size_t WATCHES_RESERVE_CHUNK   = 0x1000;
 [[nodiscard]] VmaMemoryUsage AllocationUsage(MemoryUsage usage) {
 	switch (usage) {
 		case MemoryUsage::DeviceLocal:
+		case MemoryUsage::Sparse:
 		case MemoryUsage::Stream: return VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 		case MemoryUsage::Upload:
 		case MemoryUsage::Download: return VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
@@ -72,6 +77,17 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	buffer_info.size        = size;
 	buffer_info.usage       = flags;
 
+	// Device-address buffers and sizes off the chunk grid stay dense.
+	if (usage == MemoryUsage::Sparse && graphics.sparse_buffers_enabled &&
+	    !(flags & vk::BufferUsageFlagBits::eShaderDeviceAddress) && size % SPARSE_CHUNK_SIZE == 0) {
+		buffer_info.flags =
+		    vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
+		RequireVulkanSuccess(graphics.device.createBuffer(&buffer_info, nullptr, &m_buffer),
+		                     "create sparse buffer");
+		m_sparse_chunks.resize(size / SPARSE_CHUNK_SIZE);
+		return;
+	}
+
 	const bool with_bda = bool(flags & vk::BufferUsageFlagBits::eShaderDeviceAddress);
 	// Device-address buffers are suballocated like any other (upstream d58aefd): one dedicated
 	// allocation each multiplied the driver's own mappings until the Adreno driver ran out of
@@ -80,9 +96,10 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	allocation_info.flags =
 	    VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | AllocationFlags(usage);
 	allocation_info.usage = AllocationUsage(usage);
-	allocation_info.preferredFlags = usage == MemoryUsage::DeviceLocal
-	                                     ? VkMemoryPropertyFlags {}
-	                                     : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	allocation_info.preferredFlags =
+	    usage == MemoryUsage::DeviceLocal || usage == MemoryUsage::Sparse
+	        ? VkMemoryPropertyFlags {}
+	        : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
 	VmaAllocationInfo allocation_result {};
 	VkBuffer          native_buffer = VK_NULL_HANDLE;
@@ -127,8 +144,81 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 
 Buffer::~Buffer() {
 	if (m_buffer != nullptr) {
+		// A sparse buffer has no allocation of its own: this destroys only the buffer.
 		vmaDestroyBuffer(m_graphics->allocator, m_buffer, m_allocation);
 	}
+	for (auto* chunk: m_sparse_chunks) {
+		if (chunk != nullptr) {
+			vmaFreeMemory(m_graphics->allocator, chunk);
+		}
+	}
+}
+
+// Adapted from KytyPS5 pull request #2800 (KytyPS5 contributors).
+void Buffer::CommitSparse(uint64_t offset, uint64_t size) {
+	if (!IsSparse()) {
+		return;
+	}
+	EXIT_IF(size == 0 || offset > Size() || size > Size() - offset);
+	auto requirements =
+	    static_cast<VkMemoryRequirements>(m_graphics->device.getBufferMemoryRequirements(m_buffer));
+	EXIT_IF(requirements.alignment == 0 || SPARSE_CHUNK_SIZE % requirements.alignment != 0);
+	requirements.size = SPARSE_CHUNK_SIZE;
+	VmaAllocationCreateInfo allocation_info {};
+	allocation_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+	std::vector<vk::SparseMemoryBind> binds;
+	for (auto chunk = offset / SPARSE_CHUNK_SIZE; chunk <= (offset + size - 1) / SPARSE_CHUNK_SIZE;
+	     ++chunk) {
+		if (m_sparse_chunks[chunk] != nullptr) {
+			continue;
+		}
+		VmaAllocationInfo allocation {};
+		const auto        result = static_cast<vk::Result>(
+		    vmaAllocateMemory(m_graphics->allocator, &requirements, &allocation_info,
+		                      &m_sparse_chunks[chunk], &allocation));
+		if (result != vk::Result::eSuccess) {
+			m_graphics->LogMemoryBudget();
+			EXIT("Sparse buffer chunk allocation failed: %s\n", vk::to_string(result).c_str());
+		}
+		binds.emplace_back(chunk * SPARSE_CHUNK_SIZE, SPARSE_CHUNK_SIZE,
+		                   vk::DeviceMemory {allocation.deviceMemory}, allocation.offset);
+	}
+	if (binds.empty()) {
+		return;
+	}
+	// Work already submitted may read the range: bind only once the GPU is idle.
+	if (m_scheduler->CurrentTick() > 1) {
+		m_scheduler->Wait(m_scheduler->CurrentTick() - 1);
+	}
+	const vk::SparseBufferMemoryBindInfo buffer_bind {m_buffer, static_cast<uint32_t>(binds.size()),
+	                                                  binds.data()};
+	vk::BindSparseInfo bind_info {};
+	bind_info.bufferBindCount = 1;
+	bind_info.pBufferBinds    = &buffer_bind;
+	vk::Fence               fence = nullptr;
+	const vk::FenceCreateInfo fence_info {};
+	RequireVulkanSuccess(m_graphics->device.createFence(&fence_info, nullptr, &fence),
+	                     "create sparse bind fence");
+	{
+		Common::LockGuard lock(m_graphics->queue_mutex);
+		RequireVulkanSuccess(m_graphics->queue.bindSparse(1, &bind_info, fence), "bind sparse memory");
+	}
+	RequireVulkanSuccess(m_graphics->device.waitForFences(1, &fence, VK_TRUE, UINT64_MAX),
+	                     "wait for sparse bind");
+	m_graphics->device.destroyFence(fence, nullptr);
+	// New memory holds garbage; zero it before any recorded work (in the open command buffer
+	// too) reads it.
+	const auto command = m_scheduler->BeginDetached();
+	for (const auto& bind: binds) {
+		command.fillBuffer(m_buffer, bind.resourceOffset, bind.size, 0);
+	}
+	vk::MemoryBarrier barrier {};
+	barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+	                        vk::PipelineStageFlagBits::eAllCommands, {}, 1, &barrier, 0, nullptr, 0,
+	                        nullptr);
+	m_scheduler->SubmitDetached();
 }
 
 vk::DeviceAddress Buffer::BufferDeviceAddress() const noexcept {

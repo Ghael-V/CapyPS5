@@ -391,7 +391,7 @@ uint32_t KYTY_SYSV_ABI AgcDriverGetEqContextId(const LibKernel::EventQueue::Kern
 int KYTY_SYSV_ABI      AgcDriverSetTFRing(const volatile void* base, uint32_t size);
 int KYTY_SYSV_ABI  AgcDriverSetHsOffchipParam(uint64_t value0, uint64_t value1, uint64_t value2);
 bool KYTY_SYSV_ABI AgcDriverIsCaptureInProgress();
-int KYTY_SYSV_ABI  AgcDriverUnknownU9ueyEhSkF4();
+int KYTY_SYSV_ABI  AgcDriverRegisterDefaultOwner();
 
 } // namespace Gen5Driver
 

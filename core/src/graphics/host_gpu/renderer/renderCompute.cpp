@@ -490,6 +490,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     uint32_t thread_group_x, uint32_t thread_group_y,
                                     uint32_t thread_group_z, uint32_t mode, bool async_compute) {
 	EXIT_IF(buffer.IsInvalid());
+	m_context.GetTextureCache().ReleaseRetiredImages();
 	m_context.GetCommandScheduler().StartOperation();
 	auto& ctx    = buffer.GetRegisters();
 	auto& sh_ctx = buffer.GetShaders();
@@ -815,6 +816,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
                                       uint64_t args_addr, uint32_t mode, bool async_compute) {
 	EXIT_IF(buffer.IsInvalid() || args_addr == 0 || (args_addr & 3u) != 0 ||
 	        (mode & Pm4::COMPUTE_DISPATCH_INITIATOR_USE_THREAD_DIMENSIONS) != 0);
+	m_context.GetTextureCache().ReleaseRetiredImages();
 	m_context.GetCommandScheduler().StartOperation();
 	buffer.SetDebugInfo(static_cast<uint32_t>(CommandBufferDebugOp::DispatchIndirect), submit_id,
 	                    static_cast<uint32_t>(args_addr), static_cast<uint32_t>(args_addr >> 32u),
@@ -854,6 +856,23 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	const auto [args_buffer, args_offset] = m_context.GetBufferCache().ObtainBuffer(
 	    args_addr, sizeof(vk::DispatchIndirectCommand), false);
 	EXIT_IF(args_buffer == nullptr || (args_offset & 3u) != 0);
+	// A group count past maxComputeWorkGroupCount (65535 on the Adreno) is undefined in
+	// vkCmdDispatchIndirect and can lose the device: a pass on the GPU copies the counts, or zeros
+	// for such a dispatch, into the buffer the dispatch reads. Recorded before CommitBindings, whose
+	// descriptors and push constants it would otherwise disturb; the indirect-read barrier below
+	// orders its write. `setprop debug.capy.dispatch_indirect_sanitize 0` reads the guest
+	// arguments directly again.
+	static Common::DebugFlags::CachedValue sanitize_args("debug.capy.dispatch_indirect_sanitize", 1);
+	vk::Buffer     indirect_buffer = args_buffer->Handle();
+	vk::DeviceSize indirect_offset = args_offset;
+	if (sanitize_args.Get() != 0) {
+		if (m_dispatch_arguments == nullptr) {
+			m_dispatch_arguments = std::make_unique<DispatchArgumentSanitizer>(
+			    m_context.GetGraphics(), m_context.GetCommandScheduler());
+		}
+		indirect_buffer = m_dispatch_arguments->Record(buffer.Handle(), *args_buffer, args_offset).Handle();
+		indirect_offset = 0;
+	}
 	RebindBuffers(bindings);
 	CommitBindings(buffer, vk::PipelineBindPoint::eCompute, pipeline,
 	               std::span {&descriptor_stage, 1u});
@@ -878,7 +897,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	// The group count is only known on the GPU: 0 waves, ordered only with the switch at 1.
 	ResetOrderedCount(vk_buffer, m_context.GetBufferCache(), program, 0u, false, mode);
 	vk_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.pipeline);
-	vk_buffer.dispatchIndirect(args_buffer->Handle(), args_offset);
+	vk_buffer.dispatchIndirect(indirect_buffer, indirect_offset);
 	ShaderAccessBarrier(vk_buffer, vk::PipelineStageFlagBits::eComputeShader);
 	ResetBindings();
 }

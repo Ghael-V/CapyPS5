@@ -122,6 +122,9 @@ public:
 	// (debug.capy.image_readback). Returns whether a download was recorded.
 	[[nodiscard]] bool WriteBackImages();
 	void RunGarbageCollector();
+	// Waits for the GPU when deleted images that recorded work may still read hold more than a
+	// quarter of the pressure level, so their memory is released before the next operation.
+	void ReleaseRetiredImages();
 	// Debug aid (frame trace image dump): writes a GPU-modified image back to guest memory.
 	bool DebugDownloadImage(ImageId id) {
 		std::scoped_lock lock {m_lock};
@@ -293,6 +296,8 @@ private:
 	// Set once a PS4 depth target with an HTile is bound (BufferCache::SynchronizeGfx7Htile).
 	std::atomic_bool                                  m_has_gfx7_htile {false};
 	uint64_t                                          m_total_used_memory  = 0;
+	// Accounted size of deleted images waiting for their deferred release.
+	std::atomic<uint64_t>                             m_retired_memory {0};
 	uint64_t                                          m_trigger_gc_memory  = 0;
 	uint64_t                                          m_pressure_gc_memory = 1536ull * 1024 * 1024;
 	uint64_t         m_critical_gc_memory     = 3ull * 1024 * 1024 * 1024;
