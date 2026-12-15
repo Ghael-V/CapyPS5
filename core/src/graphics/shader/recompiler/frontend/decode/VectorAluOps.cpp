@@ -1217,6 +1217,39 @@ void DecodeVop2Sdwa(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	FinalizeVop2Instruction(code, word_index, inst);
 }
 
+// RDNA2 applies the DPP lane selection of these reversed integer forms to vsrc1, not to src0
+// (measured on gfx1036 by AnyPS5; LLVM's SIInstrInfo::isSrc1DPPRevOpcode lists the same set).
+// v_subrev_f32 and v_subrev_f16 select src0, as the ISA describes.
+bool SelectsDppSource1(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_SUBREV_NC_U32:
+		case Opcode::V_SUBREV_CO_CI_U32:
+		case Opcode::V_LSHLREV_B32:
+		case Opcode::V_LSHRREV_B32:
+		case Opcode::V_ASHRREV_I32: return true;
+		default: return false;
+	}
+}
+
+// Moves the lane selection only; source negate/absolute stay where the encoding put them.
+void MoveDppSelection(Operand& from, Operand& to) {
+	to.dpp                  = from.dpp;
+	to.dpp8                 = from.dpp8;
+	to.dpp_ctrl             = from.dpp_ctrl;
+	to.dpp_row_mask         = from.dpp_row_mask;
+	to.dpp_bank_mask        = from.dpp_bank_mask;
+	to.dpp_fetch_inactive   = from.dpp_fetch_inactive;
+	to.dpp_bound_ctrl       = from.dpp_bound_ctrl;
+	const Operand plain {};
+	from.dpp                = plain.dpp;
+	from.dpp8               = plain.dpp8;
+	from.dpp_ctrl           = plain.dpp_ctrl;
+	from.dpp_row_mask       = plain.dpp_row_mask;
+	from.dpp_bank_mask      = plain.dpp_bank_mask;
+	from.dpp_fetch_inactive = plain.dpp_fetch_inactive;
+	from.dpp_bound_ctrl     = plain.dpp_bound_ctrl;
+}
+
 void DecodeVop2Dpp(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index,
                    uint32_t opcode, uint32_t vdst, uint32_t vsrc1, Instruction& inst) {
 	const auto modifier = code[word_index + 1u];
@@ -1230,6 +1263,9 @@ void DecodeVop2Dpp(uint32_t pc, std::span<const uint32_t> code, uint32_t word_in
 	if (!inst.src0.dpp8) {
 		inst.src1.negate   = ((modifier >> 22u) & 0x1u) != 0u;
 		inst.src1.absolute = ((modifier >> 23u) & 0x1u) != 0u;
+	}
+	if (SelectsDppSource1(inst.opcode)) {
+		MoveDppSelection(inst.src0, inst.src1);
 	}
 	const bool packed_fmac = inst.opcode == Opcode::V_PK_FMAC_F16;
 	if (packed_fmac) {
