@@ -23,6 +23,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include <vulkan/vulkan_format_traits.hpp>
 #include "graphics/presentation/frameGen.h"
 #include "graphics/presentation/postProcess.h"
 #include "graphics/presentation/presenter.h"
@@ -1056,7 +1057,24 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	// between different formats (SRGB into UNORM, or a backing format other than the declared
 	// one) through a temporary allocation it made and freed every frame, which held Animal
 	// Well at 30 FPS and Monster Boy at 20. The swapchain follows the frame (see Present()).
-	const auto frame_format = image.backing.format;
+	auto frame_format = image.backing.format;
+	// A buffer the guest also used as an integer target is stored as an integer format, which
+	// cannot be filtered or blitted to the swapchain (this closed the emulator). Present it in the
+	// declared format instead: the copy below moves the same bytes between formats of one size.
+	const auto presentable = [&](vk::Format format) {
+		const auto required = vk::FormatFeatureFlagBits::eBlitSrc |
+		                      vk::FormatFeatureFlagBits::eSampledImageFilterLinear |
+		                      vk::FormatFeatureFlagBits::eSampledImage |
+		                      vk::FormatFeatureFlagBits::eTransferSrc |
+		                      vk::FormatFeatureFlagBits::eTransferDst;
+		return (m_impl->window.graphic_ctx.GetFormatProperties(format).optimalTilingFeatures &
+		        required) == required;
+	};
+	if (!presentable(frame_format) && info.pixel_format != vk::Format::eUndefined &&
+	    vk::blockSize(info.pixel_format) == vk::blockSize(frame_format) &&
+	    presentable(info.pixel_format)) {
+		frame_format = info.pixel_format;
+	}
 	Common::DebugFlags::NoteOnce("CapyPS5-Present", 0x50464d54u, "frame format %d (declared %d)",
 	                             static_cast<int>(frame_format), static_cast<int>(info.pixel_format));
 	auto* frame = m_impl->frames.Acquire({info.extent.width, info.extent.height}, frame_format);
