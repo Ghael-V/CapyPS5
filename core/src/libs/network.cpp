@@ -3569,6 +3569,34 @@ int KYTY_SYSV_ABI HttpsLoadCert(int http_ctx_id, int ca_cert_num, const void** /
 	return OK;
 }
 
+// No system CA certificates are exposed: an empty list instead of the uninitialised one the
+// default stub left. Adapted from AnyPS5 960d8927c7 (AnyPS5 contributors).
+int KYTY_SYSV_ABI HttpsGetCaList(int http_ctx_id, HttpsCaList* ca_list) {
+	PRINT_NAME();
+
+	LOGF("\t http_ctx_id = %d\n", http_ctx_id);
+
+	if (ca_list == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+	ca_list->ca_certs = nullptr;
+	ca_list->ca_num   = 0;
+	return OK;
+}
+
+int KYTY_SYSV_ABI HttpsFreeCaList(int http_ctx_id, HttpsCaList* ca_list) {
+	PRINT_NAME();
+
+	LOGF("\t http_ctx_id = %d\n", http_ctx_id);
+
+	if (ca_list == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+	ca_list->ca_certs = nullptr;
+	ca_list->ca_num   = 0;
+	return OK;
+}
+
 int KYTY_SYSV_ABI HttpsUnloadCert(int http_ctx_id) {
 	PRINT_NAME();
 
@@ -3770,6 +3798,32 @@ int KYTY_SYSV_ABI HttpGetStatusCode(int request_id, int* status_code) {
 
 	int send_result = HTTP_ERROR_BEFORE_SEND;
 	if (!g_net->HttpGetRequestResponse(Network::Id(request_id), &send_result, status_code, nullptr,
+	                                   nullptr, nullptr)) {
+		return HTTP_ERROR_INVALID_ID;
+	}
+
+	return send_result;
+}
+
+// No request ever gets a response: reading the body reports why (BEFORE_SEND, or the TIMEOUT the
+// send returned) instead of the default stub's 0, which reads as an empty, finished body.
+// Adapted from AnyPS5 960d8927c7 (AnyPS5 contributors).
+int KYTY_SYSV_ABI HttpReadData(int request_id, void* data, size_t size) {
+	PRINT_NAME();
+
+	LOGF("\t request_id = %d\n"
+	     "\t data       = 0x%016" PRIx64 "\n"
+	     "\t size       = %zu\n",
+	     request_id, reinterpret_cast<uint64_t>(data), size);
+
+	if (data == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+
+	EXIT_IF(g_net == nullptr);
+
+	int send_result = HTTP_ERROR_BEFORE_SEND;
+	if (!g_net->HttpGetRequestResponse(Network::Id(request_id), &send_result, nullptr, nullptr,
 	                                   nullptr, nullptr)) {
 		return HTTP_ERROR_INVALID_ID;
 	}

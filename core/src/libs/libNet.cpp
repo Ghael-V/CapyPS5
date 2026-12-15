@@ -760,6 +760,7 @@ LIB_DEFINE(InitNet_1_Http) {
 	LIB_FUNC("hvG6GfBMXg8", Http::HttpAbortRequest);
 	LIB_FUNC("qISjDHrxONc", Http::HttpWaitRequest);
 	LIB_FUNC("0a2TBNfE3BU", Http::HttpGetStatusCode);
+	LIB_FUNC("P5pdoykPYTk", Http::HttpReadData);
 	LIB_FUNC("aCYPMSUIaP8", Http::HttpGetAllResponseHeaders);
 	LIB_FUNC("yuO2H2Uvnos", Http::HttpGetResponseContentLength);
 	LIB_FUNC("Tc-hAYDKtQc", Http::HttpSetResolveTimeOut);
@@ -776,6 +777,8 @@ LIB_DEFINE(InitNet_1_Http) {
 	LIB_FUNC("PDxS48xGQLs", Http::HttpSetChunkedTransferEnabled);
 	LIB_FUNC("DK+GoXCNT04", Http::HttpsLoadCert);
 	LIB_FUNC("zXqcE0fizz0", Http::HttpsUnloadCert);
+	LIB_FUNC("gcUjwU3fa0M", Http::HttpsGetCaList);
+	LIB_FUNC("7WcNoAI9Zcw", Http::HttpsFreeCaList);
 	LIB_FUNC("JBN6N-EY+3M", Http::HttpsGetSslError);
 	LIB_FUNC("0onIrKx9NIE", Http::HttpGetLastErrno);
 	LIB_FUNC("IWalAn-guFs", LibHttp::HttpUriParse);
