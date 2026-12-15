@@ -1323,11 +1323,33 @@ private:
 		}
 		return true;
 	}
+	// Playback times count from the container's start time, which a transport stream or an edit
+	// list makes nonzero: absolute stamps froze such videos and sent seeks before their start.
+	// `setprop debug.capy.avplayer_source_origin 0` uses absolute stamps. Adapted from AnyPS5
+	// aba1922ac4 (AnyPS5 contributors).
+	[[nodiscard]] int64_t SourceOrigin(AVRational tb) const {
+		static Common::DebugFlags::CachedValue source_origin("debug.capy.avplayer_source_origin", 1);
+		if (source_origin.Get() == 0 || fmt == nullptr || fmt->start_time == AV_NOPTS_VALUE ||
+		    fmt->start_time <= 0 || tb.num <= 0 || tb.den <= 0) {
+			return 0;
+		}
+		return av_rescale_q(fmt->start_time, AVRational {1, AV_TIME_BASE}, tb);
+	}
+	[[nodiscard]] uint64_t FrameMs(const AVFrame* frame, AVRational tb) const {
+		const int64_t ts =
+		    frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+		if (ts == AV_NOPTS_VALUE) {
+			return 0;
+		}
+		const int64_t origin = SourceOrigin(tb);
+		return to_ms(ts > origin ? ts - origin : 0, tb);
+	}
 	void SeekNoLock(uint64_t ms) {
 		int     sid = video_id.value_or(audio_id.value_or(-1));
 		int64_t ts  = sid >= 0 ? av_rescale_q(static_cast<int64_t>(ms), AVRational {1, 1000},
-		                                      fmt->streams[sid]->time_base)
-		                       : static_cast<int64_t>(ms) * 1000;
+		                                      fmt->streams[sid]->time_base) +
+		                             SourceOrigin(fmt->streams[sid]->time_base)
+		                       : static_cast<int64_t>(ms) * 1000 + SourceOrigin(AVRational {1, AV_TIME_BASE});
 		avformat_seek_file(fmt, sid, INT64_MIN, ts, INT64_MAX, 0);
 		if (video_ctx != nullptr) {
 			avcodec_flush_buffers(video_ctx);
@@ -1717,9 +1739,7 @@ private:
 		}
 		std::memset(info, 0, sizeof(*info));
 		info->data       = dst;
-		info->time_stamp = to_ms(
-		    src->best_effort_timestamp != AV_NOPTS_VALUE ? src->best_effort_timestamp : src->pts,
-		    s->time_base);
+		info->time_stamp = FrameMs(src, s->time_base);
 		FillVideoEx(s, &info->details.video, src->sample_aspect_ratio);
 		info->details.video.crop_left_offset = static_cast<uint32_t>(src->crop_left);
 		info->details.video.crop_right_offset =
@@ -1760,9 +1780,7 @@ private:
 	}
 	bool PrepareAudio(AVFrame* src, std::unique_ptr<GuestBuffer>& buffer,
 	                  AvPlayerFrameInfoEx* info) {
-		auto timestamp = to_ms(
-		    src->best_effort_timestamp != AV_NOPTS_VALUE ? src->best_effort_timestamp : src->pts,
-		    fmt->streams[audio_id.value()]->time_base);
+		auto timestamp = FrameMs(src, fmt->streams[audio_id.value()]->time_base);
 		AVFrame* pcm = src;
 		AVFrame* tmp = nullptr;
 		if (src->format != AV_SAMPLE_FMT_S16) {
