@@ -789,9 +789,10 @@ ImageId TextureCache::CopyDepthForFeedback(ImageId depth_id, const ImageSubresou
 }
 
 void TextureCache::FreeImage(ImageId id) {
-	Common::DebugFlags::FrameTrace("  tc free id=%u addr=0x%llx %ux%u", static_cast<uint32_t>(id.index),
+	Common::DebugFlags::FrameTrace("  tc free id=%u addr=0x%llx %ux%ux%u (caller %p)", static_cast<uint32_t>(id.index),
 	                               static_cast<unsigned long long>(m_slot_images[id].info.data.address),
-	                               m_slot_images[id].info.extent.width, m_slot_images[id].info.extent.height);
+	                               m_slot_images[id].info.extent.width, m_slot_images[id].info.extent.height,
+	                               m_slot_images[id].info.resources.layers, __builtin_return_address(0));
 	auto& image = m_slot_images[id];
 	if (image.IsGpuModified()) {
 		image.ClearGpuModified();
@@ -1527,6 +1528,19 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	    requested.TransferLayers() == cached.info.TransferLayers()) {
 		return {ExpandImage(requested, cached_id)};
 	}
+	// Otherwise a PS4 volume and a 2D texture at the same address that the GPU has not written
+	// are two readings of the same guest bytes (a 1x1x1 default texture also bound as one and as
+	// six 1x1 layers). Vulkan cannot view one image as both, so they keep an image each; replacing
+	// one with the other on every switch recreated them hundreds of times a frame. Layer counts
+	// of the 2D one are views of one image (see gfx7_layer_view below).
+	// `setprop debug.capy.gfx7_volume_pairs 0` replaces them again.
+	static Common::DebugFlags::CachedValue gfx7_volume_pairs("debug.capy.gfx7_volume_pairs", 1);
+	if (gfx7_volume_pairs.Get() != 0 &&
+	    ShaderRecompiler::Decoder::GetGuestIsa() == ShaderRecompiler::Decoder::GuestIsa::Gfx7 &&
+	    requested.data.address == cached.info.data.address && requested.IsVolume() != cached.info.IsVolume() &&
+	    !cached.IsGpuModified() && !cached.binding.is_target) {
+		return {merged_id};
+	}
 	if (requested.data.address == cached.info.data.address &&
 	    requested.BlockExtent() == cached.info.BlockExtent() && requested_block == cached_block) {
 		if (const auto depth_id = ResolveDepthOverlap(requested, binding, cached_id)) {
@@ -1608,7 +1622,13 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		// loaded where an old texture was: the old image is simply stale.
 		const bool gfx7_loaded = (requested.gfx7_linear && cached.info.gfx7_linear) ||
 		                         (requested.gfx7_micro_pitch != 0 && cached.info.gfx7_micro_pitch != 0);
-		if (gfx7_loaded && !cached.IsGpuModified() &&
+		// Another layer count of the same type, extent, levels and format reads the same slices,
+		// so it is a view of the image (which grows to the larger count below), not new data.
+		const bool gfx7_layer_view = gfx7_volume_pairs.Get() != 0 && requested.type == cached.info.type &&
+		                             requested.extent == cached.info.extent && compatible_format &&
+		                             requested.resources.levels == cached.info.resources.levels &&
+		                             requested.resources.layers != cached.info.resources.layers;
+		if (gfx7_loaded && !gfx7_layer_view && !cached.IsGpuModified() &&
 		    (requested.extent != cached.info.extent || requested.data.size != cached.info.data.size)) {
 #if defined(__ANDROID__)
 			static Common::DebugFlags::CachedValue profile("debug.capy.gpu_profile", 0);
