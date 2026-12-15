@@ -1503,9 +1503,12 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		}
 		image.numeric_class = Prospero::SampledTextureNumericClass(
 		    depth_bits ? Prospero::BufferFormat::k16UNorm : Prospero::RemapTextureFormat(format));
-		// A stale record of a PS4 table enumerated by key range: drop it as a null image.
+		// A stale record of a PS4 table enumerated by key range: drop it as a null image. So is one in
+		// a packed UNorm format, which an indirect image cannot sample (see below).
 		if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 && image.indirect_root != ImageResource::NoIndirectImage &&
-		    image.indirect_root != i && image.numeric_class == Prospero::TextureNumericClass::Unsupported) {
+		    image.indirect_root != i &&
+		    (image.numeric_class == Prospero::TextureNumericClass::Unsupported ||
+		     (!storage && format == Prospero::BufferFormat::k11_11_10UNorm))) {
 			snapshot.images[i].dwords.fill(0u);
 			image.gfx7_ubnorm   = 0;
 			image.numeric_class = base.atomic ? Prospero::TextureNumericClass::Uint : Prospero::TextureNumericClass::Float;
