@@ -1112,7 +1112,7 @@ private:
 				    a.workgroup_axis != b.workgroup_axis ||
 				    a.workgroup_multiplier != b.workgroup_multiplier ||
 				    a.workgroup_shift != b.workgroup_shift || a.sources != b.sources ||
-				    a.signed_count != b.signed_count ||
+				    a.signed_count != b.signed_count || a.capped != b.capped ||
 				    !EquivalentValue(m_program, a.key_count, b.key_count) ||
 				    a.selector_first.IsEmpty() != b.selector_first.IsEmpty() ||
 				    (!a.selector_first.IsEmpty() &&
@@ -3699,6 +3699,41 @@ private:
 		return true;
 	}
 
+	// CapyPS5: an image T# read through a 64-bit table pointer with a key no bound covers. The
+	// table is captured anyway, its first MaxIndirectDescriptorProbes rows (2 MiB) at most;
+	// materialization reads a row it cannot read or decode, and every key past them, as a null image
+	// (adapted from AnyPS5's capped image-table snapshot, AnyPS5 contributors). Samplers keep the
+	// rejection: unbounded garbage rows would each become a host sampler. PS4 (gfx7) shaders keep
+	// their own fallback. `debug.capy.indirect_table_cap 0` restores the rejection.
+	bool CapUnboundedTableKey(Value key, const Inst& handle,
+	                          DescriptorSource::IndirectDescriptor& indirect,
+	                          DescriptorSource& material_source) const {
+		static Common::DebugFlags::CachedValue table_cap("debug.capy.indirect_table_cap", 1);
+		if (table_cap.Get() == 0 || handle.GetOpcode() != ValueOpcode::GetImageResource ||
+		    Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 || indirect.table_stride == 0u ||
+		    key.Resolve().GetType() != Type::U32)
+			return false;
+		// Drop whatever the failed provers left behind: the domain is the row index alone.
+		material_source = {};
+		indirect.selector.reset();
+		indirect.table_maximum.reset();
+		indirect.pointer_table.reset();
+		indirect.selector_first  = {};
+		indirect.selector_mask   = {};
+		indirect.signed_count    = false;
+		indirect.workgroup_axis  = UINT32_MAX;
+		indirect.workgroup_multiplier = 0u;
+		indirect.workgroup_shift = 0u;
+		indirect.key_count       = Value(MaxIndirectDescriptorProbes);
+		indirect.capped          = true;
+		Common::DebugFlags::NoteOnce(
+		    "CapyPS5-Indirect", m_program.shader_hash ^ 0x43415050ull,
+		    "shader 0x%016llx: unbounded image table key captured with a cap of %u rows (stride %u)",
+		    static_cast<unsigned long long>(m_program.shader_hash), MaxIndirectDescriptorProbes,
+		    indirect.table_stride);
+		return true;
+	}
+
 	// A key no bound covers takes its maximum from a signed clamp to a constant, on the key or on
 	// the key plus a constant in an earlier-tracked sibling read of the same table. Negative keys
 	// and keys past that maximum read the first row.
@@ -3842,7 +3877,8 @@ private:
 				           (sampler || !MatchUniformizedMaterialKey(key, handle, indirect, material_source,
 				                                                    MaterialKey::Guarded)) &&
 				           !CapyTableKeyFallback(key, handle, selector, indirect, material_source, plan,
-				                                 bitscan)) {
+				                                 bitscan) &&
+				           !CapUnboundedTableKey(key, handle, indirect, material_source)) {
 					return RejectIndirect(__LINE__);
 				}
 			}
