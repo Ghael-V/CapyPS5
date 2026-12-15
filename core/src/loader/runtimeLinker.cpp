@@ -1124,6 +1124,17 @@ static bool RelocateRecord(uint32_t index, Elf64_Rela* r, Program* program, bool
 		     ri.vaddr, image_begin, image_end, Common::PathToString(program->file_name).c_str());
 	}
 	const bool patched = PatchGuestMemory64(ri.vaddr, value);
+	// The TLS initialization image is copied after the module's first relocation pass, and every
+	// new thread's block starts from that copy. A relocation into it that resolves later (an
+	// import of a module loaded afterwards) patches the copy too, or new threads keep the stub
+	// value. `setprop debug.capy.tls_late_relocs 0` patches only the image. Adapted from AnyPS5
+	// d659be5632 (AnyPS5 contributors).
+	static Common::DebugFlags::CachedValue tls_late_relocs("debug.capy.tls_late_relocs", 1);
+	auto& tls = program->tls;
+	if (patched && tls_late_relocs.Get() != 0 && tls.init_image.size() >= sizeof(uint64_t) &&
+	    ri.vaddr >= tls.image_vaddr && ri.vaddr - tls.image_vaddr <= tls.init_image.size() - sizeof(uint64_t)) {
+		std::memcpy(tls.init_image.data() + (ri.vaddr - tls.image_vaddr), &value, sizeof(value));
+	}
 	if (patched && stubbed) {
 		LOGF("Relocate: unresolved %s import patched to stub [%u] [%016" PRIx64 "] <- %016" PRIx64
 		     ", %s, %s, %s, %s\n",
