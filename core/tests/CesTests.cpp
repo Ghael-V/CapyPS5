@@ -52,6 +52,18 @@ void TestMappingsAndMeasurement(CesContext* context) {
 	                "Save \xe6\x97\xa5\xe6\x9c\xac\xef\xbd\xb6");
 	// CP932 maps this character to U+FF5E, unlike strict Shift-JIS (U+301C).
 	CheckConversion(context, {0x81, 0x60, 0}, "\xef\xbd\x9e");
+	// The user-defined area maps to the private use area, as Windows decodes it.
+	CheckConversion(context, {0xf0, 0x40, 0xa1, 0xdf, 0}, "\xee\x80\x80\xef\xbd\xa1\xef\xbe\x9f");
+
+	const uint8_t  wide_source[] = {'A', 0x82, 0xa0, 0x93, 0xfa, 0};
+	const uint16_t wide_expected[] = {u'A', 0x3042, 0x65e5};
+	std::array<uint16_t, 5> wide {};
+	uint32_t                wide_consumed = 0;
+	uint32_t                wide_produced = 0;
+	CHECK(CesMbcsStrToUtf16Str(context, wide_source, 0, &wide_consumed, wide.data(), wide.size(),
+	                           &wide_produced) == 0);
+	CHECK(wide_consumed == 5 && wide_produced == 3);
+	CHECK(std::memcmp(wide.data(), wide_expected, sizeof(wide_expected)) == 0 && wide[3] == 0);
 	std::vector<uint8_t> source;
 	std::string          expected;
 	for (int i = 0; i < 200; ++i) {
@@ -99,6 +111,8 @@ void TestErrors(CesContext* context) {
 	};
 	const Case cases[] = {
 	    {{'A', 0x80, 0}, 0, CES_ERROR_INVALID_ENCODE},
+	    {{'A', 0xa0, 0}, 0, CES_ERROR_INVALID_ENCODE},
+	    {{'A', 0xfd, 0}, 0, CES_ERROR_INVALID_ENCODE},
 	    {{'A', 0x82, 0}, 0, CES_ERROR_INVALID_ENCODE},
 	    {{'A', 0x82, 0xa0, 0}, 2, CES_ERROR_SRC_BUFFER_END},
 	    {{'A', 0x82, 0x20, 0}, 0, CES_ERROR_INVALID_ENCODE},

@@ -4,6 +4,7 @@
 
 #include "common/abi.h"
 #include "common/assert.h"
+#include "libs/libCesCp932.h"
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
 
@@ -331,6 +332,71 @@ static size_t ConvertCp932(const char** inbuf, size_t* inbytesleft, char** outbu
 	return 0;
 }
 
+#else
+
+// Android's iconv has no code page 932, and opening it closed the emulator: decode with the
+// same table Windows uses, one character at a time, so partial output stops on a character.
+static size_t ConvertCp932(const char** inbuf, size_t* inbytesleft, char** outbuf,
+                           size_t* outbytesleft, bool utf16) {
+	const auto* in = reinterpret_cast<const uint8_t*>(*inbuf);
+	while (*inbytesleft != 0) {
+		const uint8_t lead         = in[0];
+		const bool    is_lead_byte = (lead >= 0x81 && lead <= 0x9f) || (lead >= 0xe0 && lead <= 0xfc);
+		const size_t  char_len     = is_lead_byte ? 2 : 1;
+		if (*inbytesleft < char_len) {
+			*inbuf = reinterpret_cast<const char*>(in);
+			return SDL_ICONV_EINVAL;
+		}
+
+		uint32_t code = 0;
+		if (lead < 0x80) {
+			code = lead;
+		} else if (lead >= 0xa1 && lead <= 0xdf) {
+			code = 0xff61u + (lead - 0xa1u);
+		} else if (is_lead_byte && in[1] >= 0x40 && in[1] <= 0xfc) {
+			const uint32_t row = lead <= 0x9f ? lead - 0x81u : lead - 0xe0u + 0x1fu;
+			code = Cp932DoubleByte[row * Cp932TrailCount + (in[1] - 0x40u)];
+		}
+		// 0x80, 0xa0, 0xfd-0xff and unassigned pairs are invalid, as Windows decodes them.
+		if (code == 0 && lead != 0) {
+			*inbuf = reinterpret_cast<const char*>(in);
+			return SDL_ICONV_EILSEQ;
+		}
+
+		char   encoded[3];
+		size_t encoded_len = 0;
+		if (utf16) {
+			encoded[0]  = static_cast<char>(code & 0xffu);
+			encoded[1]  = static_cast<char>(code >> 8u);
+			encoded_len = 2;
+		} else if (code < 0x80) {
+			encoded[0]  = static_cast<char>(code);
+			encoded_len = 1;
+		} else if (code < 0x800) {
+			encoded[0]  = static_cast<char>(0xc0u | (code >> 6u));
+			encoded[1]  = static_cast<char>(0x80u | (code & 0x3fu));
+			encoded_len = 2;
+		} else {
+			encoded[0]  = static_cast<char>(0xe0u | (code >> 12u));
+			encoded[1]  = static_cast<char>(0x80u | ((code >> 6u) & 0x3fu));
+			encoded[2]  = static_cast<char>(0x80u | (code & 0x3fu));
+			encoded_len = 3;
+		}
+		if (encoded_len > *outbytesleft) {
+			*inbuf = reinterpret_cast<const char*>(in);
+			return SDL_ICONV_E2BIG;
+		}
+
+		std::memcpy(*outbuf, encoded, encoded_len);
+		*outbuf += encoded_len;
+		*outbytesleft -= encoded_len;
+		in += char_len;
+		*inbytesleft -= char_len;
+	}
+	*inbuf = reinterpret_cast<const char*>(in);
+	return 0;
+}
+
 #endif
 
 enum class CesUnicodeForm { Utf8, Utf16 };
@@ -380,12 +446,6 @@ static int ConvertMbcs(CesContext* context, const uint8_t* source, uint32_t sour
 		++source_size;
 	}
 	const bool bounded_end = source_max != 0 && source_size == source_max;
-#if !defined(_WIN32)
-	const auto converter = SDL_iconv_open(form == CesUnicodeForm::Utf16 ? "UTF-16LE" : "UTF-8",
-	                                      context->profile->encoding);
-	EXIT_IF(converter == reinterpret_cast<SDL_iconv_t>(-1));
-#endif
-
 	const char*           input      = reinterpret_cast<const char*>(source);
 	size_t                input_left = source_size;
 	size_t                produced   = 0;
@@ -396,12 +456,8 @@ static int ConvertMbcs(CesContext* context, const uint8_t* source, uint32_t sour
 		const size_t capacity =
 		    measure ? scratch.size() : (destination_max - 1) * unit_size - produced;
 		size_t output_left = capacity;
-#if defined(_WIN32)
 		const auto status = ConvertCp932(&input, &input_left, &output, &output_left,
 		                                 form == CesUnicodeForm::Utf16);
-#else
-		const auto status = SDL_iconv(converter, &input, &input_left, &output, &output_left);
-#endif
 		produced += capacity - output_left;
 		if (status == SDL_ICONV_E2BIG) {
 			if (measure) {
@@ -420,9 +476,6 @@ static int ConvertMbcs(CesContext* context, const uint8_t* source, uint32_t sour
 		}
 		break;
 	} while (input_left != 0);
-#if !defined(_WIN32)
-	SDL_iconv_close(converter);
-#endif
 
 	if (!measure) {
 		WriteTerminator(destination, produced / unit_size, form);
