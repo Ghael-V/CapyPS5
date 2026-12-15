@@ -107,7 +107,7 @@ bool IsRawRead(const ResourcePlan& values, const Inst& inst) {
 	}
 	if (inst.NumArgs() != 5u || memory.kind != ResourceKind::Buffer || memory.typed ||
 	    memory.formatted || memory.coherent || memory.data_bits != 32u ||
-	    memory.data_dwords != 1u || memory.idxen || memory.offen || memory.offset != 0u ||
+	    memory.data_dwords != 1u || memory.idxen || memory.offen || memory.offset % 4u != 0u ||
 	    inst.Arg(4).GetType() != Type::U1) {
 		return false;
 	}
@@ -198,8 +198,10 @@ bool IsRuntimeUniformOp(ValueOpcode op) {
 class RuntimeValidator {
 public:
 	explicit RuntimeValidator(const ResourcePlan& program, RuntimeValueType type,
-	                          bool wave_uniform = false)
-	    : m_program(program), m_type(type), m_wave_uniform(wave_uniform) {}
+	                          bool                      wave_uniform = false,
+	                          std::vector<const Inst*>* host_loads   = nullptr)
+	    : m_program(program), m_type(type), m_wave_uniform(wave_uniform), m_host_loads(host_loads) {
+	}
 
 	bool Run(Value value) { return Validate(value); }
 
@@ -349,6 +351,11 @@ private:
 				return finish(false);
 			}
 			if (op == ValueOpcode::LoadBufferU32) {
+				if (m_host_loads != nullptr) {
+					m_host_loads->push_back(inst);
+				} else if (m_program.memory_info[inst->Flags<MemoryFlags>().index].offset != 0u) {
+					return finish(false);
+				}
 				const auto guard = inst->Arg(4).Resolve();
 				return finish(Validate(inst->Arg(0)) &&
 				              ((!m_active_mask.IsEmpty() && guard == m_active_mask) || Validate(guard)));
@@ -388,6 +395,7 @@ private:
 	const ResourcePlan&             m_program;
 	RuntimeValueType                m_type;
 	bool                            m_wave_uniform;
+	std::vector<const Inst*>*       m_host_loads;
 	Value                           m_active_mask;
 	std::unordered_set<const Inst*> m_visiting;
 	std::unordered_set<const Inst*> m_validated_dependencies;
@@ -804,7 +812,9 @@ bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 			// Only the uniform, unswizzled structured DWORD address is evaluated on the host.
 			if ((high & (1u << 31u)) != 0u || (word3 & ((1u << 23u) | 0xf0000000u)) != 0u)
 				return false;
-			if (stride == 0u || records == 0u || ((word3 >> 12u) & 0x7fu) == 0u) {
+			// An offset at or past the stride is out of range of every record.
+			if (stride == 0u || records == 0u || ((word3 >> 12u) & 0x7fu) == 0u ||
+			    stride <= (static_cast<uint64_t>(immediate) & ~uint64_t {3})) {
 				result = 0u;
 				return true;
 			}
@@ -1480,8 +1490,9 @@ bool WalkedImageActive(const ResourcePlan& plan, uint32_t image) {
 	return enabled.Get() == 0 || active.empty() || active.at(image) != 0u;
 }
 
-bool ValidateRuntimeValue(const ResourcePlan& program, Value value, RuntimeValueType type) {
-	return RuntimeValidator(program, type).Run(value);
+bool ValidateRuntimeValue(const ResourcePlan& program, Value value, RuntimeValueType type,
+                          std::vector<const Inst*>* host_loads) {
+	return RuntimeValidator(program, type, false, host_loads).Run(value);
 }
 
 bool ValidateWaveUniformValue(const ResourcePlan& program, Value value) {

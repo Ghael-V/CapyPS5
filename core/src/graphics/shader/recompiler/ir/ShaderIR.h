@@ -118,6 +118,8 @@ struct ExportInfo {
 struct BufferResource {
 	static constexpr uint32_t NoImageAlias = UINT32_MAX;
 	static constexpr uint32_t NoIndirectBuffer = UINT32_MAX;
+	static constexpr uint32_t IndexCheckBit       = 1u << 21u;
+	static constexpr uint32_t MaxIndexCheckedSize = 0xf0000000u;
 
 	uint32_t               source             = 0;
 	uint32_t               descriptor_index   = UINT32_MAX;
@@ -675,6 +677,9 @@ struct DescriptorSource {
 		bool     table_scalar = false;
 		bool     indexed = false;
 		bool     signed_count = false;
+		// CapyPS5: no bound covers the key; key_count only caps the rows captured, and a row that
+		// cannot be read or decoded reads as a null descriptor (debug.capy.indirect_table_cap).
+		bool     capped = false;
 		uint32_t workgroup_axis  = UINT32_MAX;
 		// Nonzero shift: workgroup keys are (selector_first + ID) * multiplier >> shift.
 		uint32_t workgroup_multiplier = 0;

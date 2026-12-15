@@ -21,6 +21,7 @@
 #include <functional>
 #include <numeric>
 #include <xxhash.h>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace Libs::Graphics::ShaderRecompiler::IR {
@@ -229,6 +230,13 @@ const DescriptorSource* Source(const ResourcePlan& program, uint32_t source) {
 	return &program.descriptor_sources[source];
 }
 
+// Whether an image root reads a table whose key no bound covers (IndirectDescriptor::capped).
+bool CappedImageRoot(const ResourcePlan& program, uint32_t root) {
+	if (root >= program.info.images.size()) return false;
+	const auto* source = Source(program, program.info.images[root].source);
+	return source != nullptr && source->indirect_descriptor && source->indirect_descriptor->capped;
+}
+
 void MarkCleanReads(const std::unordered_set<const Inst*>& planned_reads,
                     const DescriptorSource* source, Value extra = {}) {
 	if (source == nullptr && extra.IsEmpty()) {
@@ -291,7 +299,13 @@ bool BufferWriteOverlaps(const BufferResource& resource, const DescriptorValue& 
 	});
 }
 
-bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferResource& resource) {
+bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferResource& resource,
+                             bool unproven_key) {
+	const auto unusable = [&](std::string_view message) {
+		if (!unproven_key) return SpecializationFail(message);
+		value.dwords.fill(0u);
+		return true;
+	};
 	ShaderBufferResource descriptor;
 	if (!DecodeBufferDescriptor(value, descriptor)) return false;
 	const bool formatted_read = resource.formatted && resource.read && !resource.written;
@@ -308,7 +322,7 @@ bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferR
 		                           ? uint64_t {descriptor.Stride()} * descriptor.NumRecords()
 		                           : uint64_t {descriptor.NumRecords()};
 		if (bytes > UINT32_MAX) {
-			return SpecializationFail("indirect buffer byte range exceeds 32 bits");
+			return unusable("indirect buffer byte range exceeds 32 bits");
 		}
 		value.dwords[1] = (value.dwords[1] & ~(0x3fffu << 16u)) | (1u << 16u);
 		value.dwords[2] = static_cast<uint32_t>(bytes);
@@ -317,6 +331,7 @@ bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferR
 	}
 	if (descriptor.SwizzleEnabled() || descriptor.AddTid() ||
 	    descriptor.OutOfBounds() != (indexed ? 0u : 3u)) {
+		if (unproven_key) return unusable({});
 		return SpecializationFail(fmt::format(
 		    "indirect buffers require exact linear index or byte bounds: "
 		    "descriptor={:08x},{:08x},{:08x},{:08x} swizzle={} add_tid={} oob={} "
@@ -328,7 +343,7 @@ bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferR
 	if (resource.formatted) {
 		const auto format = Format::GetFormatInfo(descriptor.Format());
 		if (!indexed || format.type == Format::ComponentType::Unknown)
-			return SpecializationFail("indirect formatted buffers require a supported indexed format");
+			return unusable("indirect formatted buffers require a supported indexed format");
 		if (!formatted_read) {
 			const bool scalar = resource.max_byte_extent == 4u &&
 			    (descriptor.Format() == Prospero::BufferFormat::k32UInt ||
@@ -340,7 +355,8 @@ bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferR
 			const bool identity = rgba16 ? swizzle == DstSel(4, 5, 6, 7)
 			                             : (swizzle & ~DstSel(0, 1, 1, 1)) == DstSel(4);
 			if ((!scalar && !rgba16) || descriptor.Stride() != format.byte_size || !identity)
-				return SpecializationFail("indirect formatted stores require tight identity SInt8, UInt32 or RGBA16Float records");
+				return unusable("indirect formatted stores require tight identity SInt8, UInt32 or "
+				                "RGBA16Float records");
 		}
 		if (formatted_read &&
 		    (descriptor.Base48() == 0u || descriptor.Stride() == 0u || descriptor.NumRecords() == 0u)) {
@@ -353,11 +369,12 @@ bool NormalizeIndirectBuffer(DescriptorValue& value, bool indexed, const BufferR
 		if (descriptor.Stride() < format.byte_size ||
 		    (descriptor.Stride() & (alignment - 1u)) != 0u ||
 		    (descriptor.Base48() & (alignment - 1u)) != 0u)
-			return SpecializationFail("indirect formatted buffers require aligned full-format records");
+			return unusable("indirect formatted buffers require aligned full-format records");
 	} else if ((!indexed && descriptor.Stride() != 1u) ||
 	           (indexed && resource.max_byte_extent != 1u &&
 	            (descriptor.Stride() < resource.max_byte_extent || (descriptor.Stride() & 3u) != 0u))) {
-		return SpecializationFail("indirect buffer stores require byte addressing or aligned records covering the write");
+		return unusable(
+		    "indirect buffer stores require byte addressing or aligned records covering the write");
 	}
 	return true;
 }
@@ -654,7 +671,8 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
                                    std::vector<DescriptorValue>& descriptors,
                                    std::vector<Specialization>&  specializations,
                                    Normalize&& normalize, bool* validate_buffer_keys = nullptr,
-                                   bool allow_scan_cache = false) {
+                                   bool allow_scan_cache = false,
+                                   const SrtRuntime* uncaptured_runtime = nullptr) {
 	const auto& indirect = *program.descriptor_sources[source_index].indirect_descriptor;
 	const auto  descriptor_bytes = read_dwords * sizeof(uint32_t);
 	const auto& sources = indirect.sources;
@@ -741,6 +759,167 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 			return false;
 		}
 		if (byte_keys && table_size > UINT32_MAX) return failed("table geometry");
+		if (indirect.capped && selector == nullptr && !byte_keys && !indirect.pointer_table &&
+		    !one_slot_per_key) {
+			// CapyPS5: no bound covers the key (see IndirectDescriptor::capped). Read the rows up to
+			// the first unreadable page, CappedTableBytes at most. A row that cannot be read or
+			// decoded, and every key past the captured rows, reads the null root descriptor.
+			// Adapted from AnyPS5's capped image-table snapshot (AnyPS5 contributors).
+			// The rows past the real table are speculative, so they are read without recording a
+			// specialization read: those ranges would otherwise collide with unrelated writes.
+			constexpr uint64_t CappedTableBytes    = uint64_t {2} << 20u; // 65536 packed T#s
+			constexpr uint32_t CappedTableChildren = 1024u;
+			constexpr uint64_t ChunkBytes          = 64u * 1024u;
+			constexpr uint64_t PageBytes           = 4096u;
+			const auto&        reader = uncaptured_runtime != nullptr ? *uncaptured_runtime : runtime;
+			const uint64_t     stride = indirect.table_stride;
+			const uint64_t     first_offset =
+			    uint64_t {indirect.table_offset & ~3u} + (indirect.table_immediate & ~3u);
+			if (stride == 0u || (stride & 3u) != 0u || stride < descriptor_bytes ||
+			    (indirect.table_offset & 3u) != 0u ||
+			    uint64_t {indirect.table_offset} + descriptor_bytes > uint64_t {UINT32_MAX} + 1u)
+				return failed("capped table geometry");
+			// Rows depend on the plan only, so the GPU search depth stays the same every dispatch.
+			// SMEM adds key * stride to the offset in U32: keep every row below the wrap.
+			uint64_t rows = std::min<uint64_t>(MaxIndirectDescriptorProbes,
+			                                   std::max<uint64_t>(1u, CappedTableBytes / stride));
+			rows = std::min(rows, (uint64_t {UINT32_MAX} + 1u - indirect.table_offset - descriptor_bytes) /
+			                          stride + 1u);
+			const uint64_t span = (rows - 1u) * stride + descriptor_bytes;
+			const uint64_t base_address = (table_base & AddressMask & ~uint64_t {3}) + first_offset;
+			auto&          words = program.Scratch().material_keys;
+			words.resize(span / 4u);
+			uint64_t readable = 0;
+			while (readable < span) {
+				const uint64_t chunk =
+				    std::min(span - readable, ChunkBytes - (base_address + readable) % ChunkBytes);
+				if (ReadScalarTable(table_base, table_size, first_offset + readable, reader,
+				                    std::span(words).subspan(readable / 4u, chunk / 4u))) {
+					readable += chunk;
+					continue;
+				}
+				// Keep the readable pages in front of the first one that is not.
+				const uint64_t chunk_end = readable + chunk;
+				while (readable < chunk_end) {
+					const uint64_t page =
+					    std::min(chunk_end - readable, PageBytes - (base_address + readable) % PageBytes);
+					if (!ReadScalarTable(table_base, table_size, first_offset + readable, reader,
+					                     std::span(words).subspan(readable / 4u, page / 4u)))
+						break;
+					readable += page;
+				}
+				break;
+			}
+			const uint64_t captured =
+			    readable >= descriptor_bytes ? std::min(rows, (readable - descriptor_bytes) / stride + 1u) : 0u;
+			const auto mapping_offset = snapshot.flattened_srt.size();
+			descriptors[resource_index] = {.dword_count = dword_count};
+			// An unchanged table at the same address gives the same candidates and mapping again.
+			auto&           scan_cache = program.Scratch().scan_cache;
+			ScanCacheEntry  cache_key;
+			ScanCacheEntry* cache_slot = nullptr;
+			bool            cache_hit  = false;
+			const bool      cache_eligible = descriptors.size() == children_begin;
+			if (cache_eligible) {
+				cache_key.source_index   = source_index;
+				cache_key.resource_index = resource_index;
+				cache_key.table_base     = base_address;
+				cache_key.table_size     = readable;
+				cache_key.first          = first_offset;
+				cache_key.step           = stride;
+				cache_key.count          = rows;
+				cache_key.dword_count    = dword_count;
+				cache_key.read_dwords    = read_dwords;
+				cache_key.content_hash   = XXH3_64bits(words.data(), readable);
+				for (auto& entry: scan_cache) {
+					if (entry.SameInputs(cache_key)) {
+						cache_slot = &entry;
+						cache_hit  = entry.content_hash == cache_key.content_hash;
+						break;
+					}
+				}
+			}
+			uint32_t pairs   = 0;
+			uint32_t dropped = 0;
+			if (cache_hit) {
+				const auto& children = cache_slot->children;
+				for (size_t at = 0; at + ScanCacheEntry::ChildWords <= children.size();
+				     at += ScanCacheEntry::ChildWords) {
+					DescriptorValue child_value;
+					std::copy_n(children.begin() + static_cast<std::ptrdiff_t>(at),
+					            child_value.dwords.size(), child_value.dwords.begin());
+					child_value.dword_count = children[at + child_value.dwords.size()];
+					descriptors.push_back(child_value);
+					auto child          = root_resource;
+					child.indirect_root = resource_index;
+					specializations.push_back(child);
+				}
+				snapshot.flattened_srt.insert(snapshot.flattened_srt.end(), cache_slot->mapping.begin(),
+				                              cache_slot->mapping.end());
+			} else {
+				snapshot.flattened_srt.push_back(0u);
+				std::unordered_map<uint64_t, uint32_t> known;
+				for (uint64_t row = 0; row < captured; ++row) {
+					const auto first_word = words.begin() + static_cast<std::ptrdiff_t>(row * stride / 4u);
+					if (std::all_of(first_word, first_word + read_dwords, [](uint32_t word) { return word == 0u; }))
+						continue;
+					DescriptorValue candidate {.dword_count = dword_count};
+					std::copy_n(first_word, read_dwords, candidate.dwords.begin());
+					// A row the access cannot use is a null image, like any other unused row.
+					if (!normalize(candidate, true) || candidate == descriptors[resource_index]) continue;
+					const auto hash = XXH3_64bits(candidate.dwords.data(), sizeof(candidate.dwords));
+					uint32_t   ordinal = 0;
+					if (const auto found = known.find(hash);
+					    found != known.end() && descriptors[children_begin + found->second - 1u] == candidate) {
+						ordinal = found->second;
+					} else if (descriptors.size() - children_begin >= CappedTableChildren) {
+						++dropped;
+						continue;
+					} else {
+						ordinal = intern_candidate(candidate);
+						known.emplace(hash, ordinal);
+					}
+					snapshot.flattened_srt.push_back(static_cast<uint32_t>(row));
+					snapshot.flattened_srt.push_back(ordinal);
+					++pairs;
+				}
+				snapshot.flattened_srt[mapping_offset] = pairs;
+				if (cache_eligible) {
+					if (cache_slot == nullptr) {
+						if (scan_cache.size() >= ScanCacheEntry::MaxEntries) scan_cache.clear();
+						cache_slot = &scan_cache.emplace_back();
+					}
+					cache_key.children.clear();
+					for (auto it = descriptors.begin() + static_cast<std::ptrdiff_t>(children_begin);
+					     it != descriptors.end(); ++it) {
+						cache_key.children.insert(cache_key.children.end(), it->dwords.begin(),
+						                          it->dwords.end());
+						cache_key.children.push_back(it->dword_count);
+					}
+					cache_key.mapping.assign(
+					    snapshot.flattened_srt.begin() + static_cast<std::ptrdiff_t>(mapping_offset),
+					    snapshot.flattened_srt.end());
+					*cache_slot = std::move(cache_key);
+				}
+				Common::DebugFlags::NoteOnce(
+				    "CapyPS5-Indirect", program.shader_hash ^ (uint64_t {resource_index} << 48u) ^ 0x43415054ull,
+				    "shader 0x%016llx resource %u: capped table 0x%llx stride %llu: %llu of %llu rows "
+				    "readable, %zu descriptors, %u past the candidate limit",
+				    static_cast<unsigned long long>(program.shader_hash), resource_index,
+				    static_cast<unsigned long long>(base_address), static_cast<unsigned long long>(stride),
+				    static_cast<unsigned long long>(captured), static_cast<unsigned long long>(rows),
+				    descriptors.size() - children_begin, dropped);
+			}
+			if (descriptors.size() == children_begin) {
+				snapshot.flattened_srt.resize(mapping_offset);
+			} else {
+				auto& root                      = specializations[resource_index];
+				root.indirect_root              = resource_index;
+				root.indirect_mapping_offset    = static_cast<uint32_t>(mapping_offset);
+				root.indirect_search_iterations = std::bit_width(rows);
+			}
+			return true;
+		}
 		bool use_selector = selector != nullptr;
 		if (absolute_offsets && selector != nullptr) {
 			ShaderBufferResource material;
@@ -910,7 +1089,8 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 						            std::min<size_t>(read_dwords, heap_words.size() - table_word),
 						            candidate.dwords.begin());
 					}
-					if (!normalize(candidate))
+					if (!normalize(candidate,
+					               !indirect.table_maximum && indirect.key_count.IsEmpty()))
 						return normalization_failed(table_offset, word, step,
 						                            indirect.table_maximum ? "key" : "probe");
 					const auto ordinal = intern_candidate(candidate);
@@ -1022,7 +1202,7 @@ bool MaterializeIndirectDescriptor(const ResourcePlan&                         p
 		} else if (!clean.EvaluateDescriptor(sources[entry], candidate)) {
 			return false;
 		}
-		if (!normalize(candidate))
+		if (!normalize(candidate, false))
 			return normalization_failed(table_offset, key, indirect.table_stride, "key");
 		uint32_t ordinal = 0;
 		if (entry == 0 && !byte_keys) {
@@ -1228,6 +1408,16 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		    (base.atomic && base.resource_class != ImageResourceClass::Storage)) {
 			return SpecializationFail(fmt::format("image resource {} has an invalid class", i));
 		}
+		// A candidate of a capped table that cannot be specialized is another record, which the
+		// key does not select on the hardware: it reads as a null image instead of failing.
+		const bool capped_child = i >= program.info.images.size() && CappedImageRoot(program, base_index);
+		const auto drop_capped  = [&] {
+			snapshot.images[i].dwords.fill(0u);
+			image.fmask         = false;
+			image.mip_count     = ImageMipCount(base, snapshot.images[i]);
+			image.numeric_class = base.atomic ? Prospero::TextureNumericClass::Uint
+			                                  : Prospero::TextureNumericClass::Float;
+		};
 		image.mip_count = ImageMipCount(base, descriptor);
 		// A null T# reads zero; it keeps the dimension and cube its instructions declare. So does a
 		// k8UInt T# that only takes unread atomic ORs: the host binds the null image for it too.
@@ -1245,6 +1435,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			descriptor_dimension = Decoder::ImageDimension::Dim2D;
 		}
 		if (descriptor_dimension == Decoder::ImageDimension::Unknown) {
+			if (capped_child) {
+				drop_capped();
+				continue;
+			}
 			return SpecializationFail(fmt::format(
 			    "image descriptor {} has unsupported type {}: {:08x},{:08x},{:08x},{:08x},"
 			    "{:08x},{:08x},{:08x},{:08x}",
@@ -1257,6 +1451,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		const auto format =
 		    static_cast<Prospero::BufferFormat>((descriptor.dwords[1] >> 20u) & 0x1ffu);
 		if (base.atomic && !IsSupportedAtomicImageFormat(format, base.atomic64)) {
+			if (capped_child) {
+				drop_capped();
+				continue;
+			}
 			return SpecializationFail(
 			    fmt::format("atomic image descriptor {} uses unsupported format {}", i,
 			                static_cast<uint32_t>(format)));
@@ -1268,6 +1466,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			    image.indirect_root != ImageResource::NoIndirectImage ||
 			    std::ranges::any_of(program.info.sampled_pairs,
 			                        [&](const auto& pair) { return pair.image == i; })) {
+				if (capped_child) {
+					drop_capped();
+					continue;
+				}
 				return SpecializationFail("FMASK requires a direct image load");
 			}
 		}
@@ -1313,6 +1515,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		}
 		if (!storage && format == Prospero::BufferFormat::k11_11_10UNorm) {
 			if (image.indirect_root != ImageResource::NoIndirectImage) {
+				if (capped_child) {
+					drop_capped();
+					continue;
+				}
 				return SpecializationFail("packed UNorm sampling requires a direct image");
 			}
 			if (std::ranges::any_of(program.info.sampled_pairs,
@@ -1324,6 +1530,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			if ((!raw_sint_storage && !base.atomic &&
 			     image.numeric_class == Prospero::TextureNumericClass::Sint) ||
 			    image.numeric_class == Prospero::TextureNumericClass::Unsupported) {
+				if (capped_child) {
+					drop_capped();
+					continue;
+				}
 				return SpecializationFail(
 				    fmt::format("storage image descriptor {} uses unsupported format {}", i,
 				                static_cast<uint32_t>(format)));
@@ -1334,6 +1544,10 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 		} else if (image.numeric_class == Prospero::TextureNumericClass::Unsupported ||
 		           (base.depth_compare &&
 		            image.numeric_class != Prospero::TextureNumericClass::Float)) {
+			if (capped_child) {
+				drop_capped();
+				continue;
+			}
 			auto message = fmt::format(
 			    "sampled image descriptor {} uses unsupported format {}: root={} source={} "
 			    "first_use_pc={:#x} r128={} words={:08x},{:08x},{:08x},{:08x},"
@@ -1457,7 +1671,7 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			    (!storage_swizzle && image.shader_swizzle != image_class.shader_swizzle)) {
 				// A PS4 table enumerated by key range (32 light slots) also holds records the
 				// shader never selects; their stale T#s become null images instead of failing.
-				if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7) {
+				if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 || CappedImageRoot(program, root_index)) {
 					Common::DebugFlags::NoteOnce(
 					    "CapyPS5-Indirect", (uint64_t {program.info.images[root_index].first_use_pc} << 8u) ^ candidate,
 					    "indirect image pc 0x%x candidate %u nulled: class %u/%u dim %u/%u mips %u/%u conv %u/%u",
@@ -2203,9 +2417,10 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 					if (!MaterializeIndirectDescriptor(
 					        program, base.source, i, 4u, 4u, observed, clean, snapshot,
 					        snapshot.buffers, specialization.buffers,
-					        [&](DescriptorValue& value) {
-						        return NormalizeIndirectBuffer(
-						            value, source->indirect_descriptor->indexed, base);
+					        [&](DescriptorValue& value, bool unproven_key) {
+						        return NormalizeIndirectBuffer(value,
+						                                       source->indirect_descriptor->indexed,
+						                                       base, unproven_key);
 					        }, &validate_buffer_keys, true))
 						return MaterializeFail("indirect buffer descriptor could not be materialized");
 				}
@@ -2232,6 +2447,11 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 			packed_stride &= ~((1u << 14u) | (3u << 16u));
 		} else if (!swizzle) {
 			packed_stride &= ~(3u << 16u);
+		}
+		// PS4 buffers keep their old addressing: gfx7 has no OOB_SELECT.
+		if (Decoder::GetGuestIsa() != Decoder::GuestIsa::Gfx7 && descriptor.ChecksIndex() &&
+		    descriptor.GetSize() <= BufferResource::MaxIndexCheckedSize) {
+			packed_stride |= BufferResource::IndexCheckBit;
 		}
 		auto& buffer         = specialization.buffers[i];
 		buffer.packed_stride = packed_stride;
@@ -2285,9 +2505,11 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 			}
 			const auto& indirect = *source->indirect_descriptor;
 			const bool bounded_table = IsBoundedDescriptorTable(program, indirect);
+			// A capped table's rows are mostly other records: keep only the declared dimension.
+			const bool capped_table = indirect.capped;
 			if (!MaterializeIndirectDescriptor(
 			        program, image.source, i, 8u, image.r128 ? 4u : 8u, observed, clean, snapshot, snapshot.images,
-			        specialization.images, [&](DescriptorValue& value) {
+			        specialization.images, [&](DescriptorValue& value, bool) {
 				        // Table entries are guest T#s too: a PS4 one needs the same conversion as
 				        // a directly loaded descriptor.
 				        if (Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 && !NullImageDescriptor(value)) {
@@ -2310,10 +2532,11 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 				        if (NullImageDescriptor(value) || !ValidImageDescriptor(value, image.r128) ||
 				            (image.sample_access_only && !image.depth_compare &&
 				             DescriptorImageSwizzle(value) == 0u) ||
-				            (bounded_table && DescriptorDimension(value, image.dimension) != image.dimension))
+				            ((bounded_table || capped_table) &&
+				             DescriptorDimension(value, image.dimension) != image.dimension))
 					        value.dwords.fill(0u);
 				        return true;
-			        })) {
+			        }, nullptr, false, &runtime)) {
 				return MaterializeFail("indirect image descriptor could not be materialized");
 			}
 		} else {
@@ -2346,7 +2569,7 @@ bool MaterializeResources(const ResourcePlan& program, const SrtRuntime& runtime
 				if ((active.empty() || active[source]) && !MaterializeIndirectDescriptor(
 				        program, source, i, 4u, 4u, observed, clean, snapshot, snapshot.samplers,
 				        specialization.samplers,
-				        [](DescriptorValue&) { return true; }))
+				        [](DescriptorValue&, bool) { return true; }))
 					return resource_failed("sampler", i, source, snapshot.samplers.size());
 			} else {
 				if (indirect != nullptr) source = indirect->sources[0];

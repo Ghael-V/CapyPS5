@@ -1112,7 +1112,7 @@ private:
 				    a.workgroup_axis != b.workgroup_axis ||
 				    a.workgroup_multiplier != b.workgroup_multiplier ||
 				    a.workgroup_shift != b.workgroup_shift || a.sources != b.sources ||
-				    a.signed_count != b.signed_count ||
+				    a.signed_count != b.signed_count || a.capped != b.capped ||
 				    !EquivalentValue(m_program, a.key_count, b.key_count) ||
 				    a.selector_first.IsEmpty() != b.selector_first.IsEmpty() ||
 				    (!a.selector_first.IsEmpty() &&
@@ -2158,6 +2158,7 @@ private:
 	};
 
 	static bool ZeroBased(uint32_t initial, uint32_t step) { return initial == 0u && step == 1u; }
+	static bool CountsUp(uint32_t, uint32_t step) { return step == 1u; }
 
 	std::optional<Induction> MatchInduction(Value key, const auto& accepts_step) const {
 		key = key.Resolve();
@@ -2225,9 +2226,10 @@ private:
 	}
 
 	uint32_t PostTestLoopMaximum(Value key) const {
-		const auto induction = MatchInduction(key, ZeroBased);
+		const auto induction = MatchInduction(key, CountsUp);
 		if (!induction) return UINT32_MAX;
 		const auto [phi, step, initial_arm] = *induction;
+		const auto start = phi->Arg(initial_arm).Resolve().U32();
 		const auto* incoming = phi->PhiBlock(initial_arm ^ 1u);
 		if (incoming == nullptr) return UINT32_MAX;
 		for (const auto& use: step->Uses()) {
@@ -2236,7 +2238,7 @@ private:
 			if (use.operand != 0u ||
 			    (compare->GetOpcode() != ValueOpcode::SLessThan32 &&
 			     compare->GetOpcode() != ValueOpcode::ULessThan32) ||
-			    !ImmediateU32(compare->Arg(1), bound) || bound == 0u ||
+			    !ImmediateU32(compare->Arg(1), bound) || start >= bound ||
 			    (compare->GetOpcode() == ValueOpcode::SLessThan32 && bound > INT32_MAX) ||
 			    !AvailableBefore(*step, *compare)) continue;
 			const auto accepts = [&](const EdgePredicate& edge) {
@@ -2248,7 +2250,6 @@ private:
 				// A guard before the increment may belong to the previous iteration.
 				return block == phi->Parent() || block == step->Parent();
 			}, accepts)) {
-				// Starting at zero, next < bound keeps the carried value in range;
 				// incrementing bound - 1 cannot overflow either accepted comparison domain.
 				return bound - 1u;
 			}
@@ -3698,6 +3699,41 @@ private:
 		return true;
 	}
 
+	// CapyPS5: an image T# read through a 64-bit table pointer with a key no bound covers. The
+	// table is captured anyway, its first MaxIndirectDescriptorProbes rows (2 MiB) at most;
+	// materialization reads a row it cannot read or decode, and every key past them, as a null image
+	// (adapted from AnyPS5's capped image-table snapshot, AnyPS5 contributors). Samplers keep the
+	// rejection: unbounded garbage rows would each become a host sampler. PS4 (gfx7) shaders keep
+	// their own fallback. `debug.capy.indirect_table_cap 0` restores the rejection.
+	bool CapUnboundedTableKey(Value key, const Inst& handle,
+	                          DescriptorSource::IndirectDescriptor& indirect,
+	                          DescriptorSource& material_source) const {
+		static Common::DebugFlags::CachedValue table_cap("debug.capy.indirect_table_cap", 1);
+		if (table_cap.Get() == 0 || handle.GetOpcode() != ValueOpcode::GetImageResource ||
+		    Decoder::GetGuestIsa() == Decoder::GuestIsa::Gfx7 || indirect.table_stride == 0u ||
+		    key.Resolve().GetType() != Type::U32)
+			return false;
+		// Drop whatever the failed provers left behind: the domain is the row index alone.
+		material_source = {};
+		indirect.selector.reset();
+		indirect.table_maximum.reset();
+		indirect.pointer_table.reset();
+		indirect.selector_first  = {};
+		indirect.selector_mask   = {};
+		indirect.signed_count    = false;
+		indirect.workgroup_axis  = UINT32_MAX;
+		indirect.workgroup_multiplier = 0u;
+		indirect.workgroup_shift = 0u;
+		indirect.key_count       = Value(MaxIndirectDescriptorProbes);
+		indirect.capped          = true;
+		Common::DebugFlags::NoteOnce(
+		    "CapyPS5-Indirect", m_program.shader_hash ^ 0x43415050ull,
+		    "shader 0x%016llx: unbounded image table key captured with a cap of %u rows (stride %u)",
+		    static_cast<unsigned long long>(m_program.shader_hash), MaxIndirectDescriptorProbes,
+		    indirect.table_stride);
+		return true;
+	}
+
 	// A key no bound covers takes its maximum from a signed clamp to a constant, on the key or on
 	// the key plus a constant in an earlier-tracked sibling read of the same table. Negative keys
 	// and keys past that maximum read the first row.
@@ -3841,7 +3877,8 @@ private:
 				           (sampler || !MatchUniformizedMaterialKey(key, handle, indirect, material_source,
 				                                                    MaterialKey::Guarded)) &&
 				           !CapyTableKeyFallback(key, handle, selector, indirect, material_source, plan,
-				                                 bitscan)) {
+				                                 bitscan) &&
+				           !CapUnboundedTableKey(key, handle, indirect, material_source)) {
 					return RejectIndirect(__LINE__);
 				}
 			}
@@ -4698,6 +4735,88 @@ private:
 		return bound->source;
 	}
 
+	static std::vector<Value> AddressTerms(Value value) {
+		constexpr auto numbers =
+		    Type::U16 | Type::U32 | Type::U64 | Type::F16 | Type::F32 | Type::F64;
+		std::vector<Value>              terms;
+		std::vector<Value>              pending {value};
+		std::unordered_set<const Inst*> visited;
+		while (!pending.empty()) {
+			const auto term = pending.back().Resolve();
+			pending.pop_back();
+			const auto* inst = term.TryInstruction();
+			if (inst == nullptr || !TypesOverlap(term.GetType(), numbers) ||
+			    !visited.insert(inst).second)
+				continue;
+			terms.push_back(term);
+			for (size_t arg = 0; arg < inst->NumArgs(); ++arg)
+				pending.push_back(inst->Arg(arg));
+		}
+		return terms;
+	}
+
+	bool ShareAddressTerm(Value left, Value right) const {
+		const auto terms = AddressTerms(left);
+		return std::ranges::any_of(AddressTerms(right), [&](Value term) {
+			return std::ranges::any_of(
+			    terms, [&](Value other) { return EquivalentValue(m_program, term, other); });
+		});
+	}
+
+	// Whether the shader may store to the word that a host-read load reads before the dispatch.
+	bool MayOverwrite(const Inst& load) const {
+		if (m_shader_writes == ShaderWrites::Address) return true;
+		const auto&  source = *load.Arg(0).ResolveInstruction();
+		AffineOffset table;
+		if (!MatchAffineOffset(source.Arg(0), {}, table)) return true;
+		const int64_t begin = m_program.memory_info[load.Flags<MemoryFlags>().index].offset;
+		return std::ranges::any_of(m_program.blocks, [&](const Block* block) {
+			return std::ranges::any_of(*block, [&](const Inst& inst) {
+				const auto access = BufferAccessOf(inst.GetOpcode());
+				if (access != BufferAccess::Write && access != BufferAccess::Atomic) return false;
+				const auto* handle = inst.Arg(0).ResolveInstruction();
+				if (handle == nullptr) return true;
+				auto        address = handle->Arg(0);
+				const auto* lane    = address.Resolve().TryInstruction();
+				if (lane != nullptr && lane->GetOpcode() == ValueOpcode::ReadFirstLane &&
+				    Implies(inst.Arg(inst.NumArgs() - 1u), lane->Arg(1)))
+					address = ActiveValue(lane->Arg(0), lane->Arg(1));
+				AffineOffset base;
+				if (!MatchAffineOffset(address, {}, base)) return true;
+				if (!EquivalentValue(m_program, base.index, table.index))
+					return ShareAddressTerm(base.index, table.index);
+				const auto& memory = m_program.memory_info[inst.Flags<MemoryFlags>().index];
+				const auto  zero   = [&](uint32_t arg) {
+					return inst.Arg(arg).Resolve() == Value(0u);
+				};
+				const bool same_layout =
+				    EquivalentValue(m_program, handle->Arg(1), source.Arg(1)) &&
+				    EquivalentValue(m_program, handle->Arg(3), source.Arg(3));
+				const int64_t shift = static_cast<int32_t>(base.offset - table.offset);
+				return base.stride != table.stride || !zero(2u) || !zero(3u) ||
+				       (shift + memory.offset < begin + 4 &&
+				        (!zero(1u) || !same_layout || begin < shift + ByteExtent(memory)));
+			});
+		});
+	}
+
+	// A buffer descriptor whose words are uniform loads at a constant offset, read on the host
+	// before the dispatch. Refused when a load is lane-masked or the shader may overwrite it.
+	uint32_t OffsetLoadSource(const Inst& handle, uint32_t base_reg, uint32_t pc) {
+		DescriptorSource descriptor;
+		MakeSource(handle, 4u, base_reg, descriptor, pc);
+		std::vector<const Inst*> loads;
+		for (uint32_t word = 0; word < 4u; ++word) {
+			if (!ValidateRuntimeValue(m_program, descriptor.dwords[word], RuntimeValueType::Any,
+			                          &loads))
+				return UINT32_MAX;
+		}
+		const bool stale = std::ranges::any_of(loads, [&](const Inst* load) {
+			return load->Arg(4).Resolve() != Value(true) || MayOverwrite(*load);
+		});
+		return stale ? UINT32_MAX : InternSource(descriptor);
+	}
+
 	uint32_t AddBuffer(uint32_t source, const MemoryInfo& memory, ValueOpcode op, uint32_t pc) {
 		for (uint32_t i = 0; i < m_info.buffers.size(); i++) {
 			if (m_info.buffers[i].source == source) {
@@ -4898,6 +5017,8 @@ private:
 				}
 				source = handle != nullptr && buffer != BufferAccess::Read ? CarriedBufferSource(*handle)
 				                                                              : UINT32_MAX;
+				if (source == UINT32_MAX && handle != nullptr)
+					source = OffsetLoadSource(*handle, memory.resource * 4u, flags.pc);
 				if (source == UINT32_MAX) {
 					// GPU-selected descriptor that the indirect path cannot serve. Bind an
 					// all-zero descriptor instead of exiting: the renderer maps zero-address /
