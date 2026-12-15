@@ -140,6 +140,9 @@ struct Program {
 	uint64_t instruction_trampoline_size = 0;
 	std::unique_ptr<SymbolDatabase> export_symbols;
 	std::unique_ptr<SymbolDatabase> import_symbols;
+	// STT_TLS exports, kept apart because their value is an offset in the module's TLS block,
+	// not an address.
+	std::unique_ptr<SymbolDatabase> tls_export_symbols;
 	ThreadLocalStorage              tls;
 	bool                            fail_if_global_not_resolved = true;
 	bool                            dbg_print_reloc             = false;
@@ -183,6 +186,9 @@ public:
 
 	void Resolve(const std::string& name, SymbolType type, Program* program, SymbolRecord* out_info,
 	             bool* bind_self);
+	// The module exporting the TLS symbol `name` imported by `program`, and the symbol's offset in
+	// that module's TLS block.
+	bool ResolveTls(const std::string& name, Program* program, Program** provider, uint64_t* offset);
 
 	SymbolDatabase* Symbols() { return m_symbols.get(); }
 

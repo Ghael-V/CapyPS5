@@ -20,6 +20,7 @@ enum class SymbolType {
 	Object,
 	TlsModule,
 	NoType,
+	Tls,
 };
 
 struct SymbolRecord {

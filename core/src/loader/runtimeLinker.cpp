@@ -961,6 +961,13 @@ static void GetDynLibs(Elf64* elf, T* out, const char* names, Elf64_Sxword tag) 
 	}
 }
 
+// `debug.capy.tls_import_relocs 0`: DTPMOD64 always names the relocated module and the
+// DTPOFF64/TPOFF64 relocations stop the emulator, as before.
+static bool TlsImportRelocsEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.tls_import_relocs", 1);
+	return enabled.Get() != 0;
+}
+
 static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -1018,13 +1025,66 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 			ret.value    = ret.base_vaddr + addend;
 			ret.resolved = true;
 			break;
-		case R_X86_64_DTPMOD64:
-			ret.value    = reinterpret_cast<uint64_t>(program);
+		case R_X86_64_DTPMOD64: {
+			// The module id is the Program behind the TLS block (see tls_get_addr). Against a
+			// named undefined symbol it is the module that exports it, as FreeBSD's rtld does.
+			Program* provider = program;
+			if (TlsImportRelocsEnabled() && symbol != 0) {
+				const auto& sym = symbols[symbol];
+				if (sym.st_shndx == SHN_UNDEF && sym.st_name != 0 &&
+				    (sym.GetBind() == STB_GLOBAL || sym.GetBind() == STB_WEAK)) {
+					uint64_t offset = 0;
+					if (!program->rt->ResolveTls(names + sym.st_name, program, &provider, &offset)) {
+						LOGF("Relocate: TLS import %s not found, using the module's own block\n",
+						     names + sym.st_name);
+						provider = program;
+					}
+				}
+			}
+			ret.value    = reinterpret_cast<uint64_t>(provider);
 			ret.resolved = true;
 			ret.type     = SymbolType::TlsModule;
 			ret.bind     = BindType::Local;
-			ret.dbg_name = Common::PathToString(program->file_name);
-			break;
+			ret.dbg_name = Common::PathToString(provider->file_name);
+		} break;
+		case R_X86_64_DTPOFF64:
+		case R_X86_64_TPOFF64: {
+			// Adapted from AnyPS5 e104c894dd and 3ea06c72aa (AnyPS5 contributors).
+			if (!TlsImportRelocsEnabled()) {
+				EXIT("unknown type: %d\n", (int)type);
+			}
+			const auto& sym      = symbols[symbol];
+			const bool  imported = symbol != 0 && sym.st_shndx == SHN_UNDEF;
+			uint64_t    offset   = sym.st_value;
+			if (imported) {
+				Program* provider = nullptr;
+				if (sym.st_name == 0 ||
+				    !program->rt->ResolveTls(names + sym.st_name, program, &provider, &offset)) {
+					EXIT("TLS relocation %d against unknown import %s in %s\n", (int)type,
+					     sym.st_name != 0 ? names + sym.st_name : "<unnamed>",
+					     Common::PathToString(program->file_name).c_str());
+				}
+				// A static TLS offset into another module's block: the blocks are not laid out
+				// next to the main one here.
+				EXIT_IF(type == R_X86_64_TPOFF64 && provider != program);
+			}
+			if (type == R_X86_64_DTPOFF64) {
+				// Offset of the variable in its module's TLS block.
+				ret.value = offset + addend;
+			} else {
+				// Offset from the thread pointer: only the main executable's block sits right
+				// below its TCB (TlsMainGetAddr).
+				if (program->elf == nullptr || program->elf->IsShared()) {
+					EXIT("TPOFF64 relocation in a shared module: %s\n",
+					     Common::PathToString(program->file_name).c_str());
+				}
+				ret.value = offset + addend - program->tls.tcb_offset;
+			}
+			ret.resolved = true;
+			ret.type     = SymbolType::Tls;
+			ret.bind     = BindType::Local;
+			ret.name     = sym.st_name != 0 ? names + sym.st_name : "";
+		} break;
 		default: EXIT("unknown type: %d\n", (int)type);
 	}
 
@@ -1589,6 +1649,51 @@ void RuntimeLinker::Clear() {
 	g_tls_cached_main_tcb     = nullptr;
 	g_desired_base_addr       = SYSTEM_RESERVED + CODE_BASE_OFFSET;
 	m_symbols.reset();
+}
+
+bool RuntimeLinker::ResolveTls(const std::string& name, Program* program, Program** provider,
+                               uint64_t* offset) {
+	EXIT_IF(program == nullptr || provider == nullptr || offset == nullptr);
+
+	Common::LockGuard lock(m_mutex);
+
+	auto ids = Common::Split(name, '#');
+	if (ids.size() != 3) {
+		return false;
+	}
+	const LibraryId* l = FindLibrary(*program, ids.at(1));
+	const ModuleId*  m = FindModule(*program, ids.at(2));
+	if (l == nullptr || m == nullptr) {
+		return false;
+	}
+	SymbolResolve sr {};
+	sr.name                 = ids.at(0);
+	sr.library              = l->name;
+	sr.library_version      = l->version;
+	sr.module               = m->name;
+	sr.module_version_major = m->version_major;
+	sr.module_version_minor = m->version_minor;
+	sr.type                 = SymbolType::Tls;
+
+	for (auto* p: m_programs) {
+		if (p == nullptr || p->tls_export_symbols == nullptr) {
+			continue;
+		}
+		const auto& libs    = p->dynamic_info->export_libs;
+		const auto& modules = p->dynamic_info->export_modules;
+		if (std::find(libs.begin(), libs.end(), *l) == libs.end() ||
+		    std::find(modules.begin(), modules.end(), *m) == modules.end()) {
+			continue;
+		}
+		if (const auto* rec = p->tls_export_symbols->Find(sr); rec != nullptr) {
+			*provider = p;
+			*offset   = rec->vaddr;
+			LOGF("Link: TLS import %s -> %s+0x%" PRIx64 "\n", name.c_str(),
+			     Common::PathToString(p->file_name).c_str(), rec->vaddr);
+			return true;
+		}
+	}
+	return false;
 }
 
 void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* program,
@@ -2539,8 +2644,9 @@ void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 	EXIT_IF(program->export_symbols != nullptr);
 	EXIT_IF(program->import_symbols != nullptr);
 
-	program->export_symbols = std::make_unique<SymbolDatabase>();
-	program->import_symbols = std::make_unique<SymbolDatabase>();
+	program->export_symbols     = std::make_unique<SymbolDatabase>();
+	program->import_symbols     = std::make_unique<SymbolDatabase>();
+	program->tls_export_symbols = std::make_unique<SymbolDatabase>();
 
 	auto syms = [](Program* program, SymbolDatabase* symbols, bool is_export) {
 		if (program->dynamic_info->symbol_table == nullptr ||
@@ -2562,6 +2668,20 @@ void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 				const auto* l = FindLibrary(*program, ids.at(1));
 				const auto* m = FindModule(*program, ids.at(2));
 
+				// TLS exports, with their offset in the module's TLS block (which may be 0).
+				if (is_export && l != nullptr && m != nullptr && type == STT_TLS &&
+				    (bind == STB_GLOBAL || bind == STB_WEAK) && sym->st_shndx != SHN_UNDEF &&
+				    TlsImportRelocsEnabled()) {
+					SymbolResolve sr {};
+					sr.name                 = ids.at(0);
+					sr.library              = l->name;
+					sr.library_version      = l->version;
+					sr.module               = m->name;
+					sr.module_version_major = m->version_major;
+					sr.module_version_minor = m->version_minor;
+					sr.type                 = SymbolType::Tls;
+					program->tls_export_symbols->Add(sr, sym->st_value);
+				}
 				if (l != nullptr && m != nullptr && (bind == STB_GLOBAL || bind == STB_WEAK) &&
 				    (type == STT_FUNC || type == STT_OBJECT || type == STT_NOTYPE) &&
 				    is_export == IsDefinedSymbol(*sym)) {
