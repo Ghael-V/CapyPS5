@@ -22,6 +22,7 @@
 #include <span>
 #include <utility>
 #include <optional>
+#include <deque>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -172,6 +173,12 @@ private:
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	template <bool async>
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size);
+	// Copies the GPU-written ranges of [vaddr, vaddr + size) to guest memory straight from the
+	// buffer's host-visible memory. The commands that wrote them must have finished (see
+	// NewestPendingGpuWrite). Returns false (and changes nothing) when that is not possible.
+	[[nodiscard]] bool DownloadBufferMemoryDirect(Buffer& buffer, uint64_t vaddr, uint64_t size);
+	// The newest unfinished tick whose commands write into [vaddr, vaddr + size), or 0.
+	[[nodiscard]] uint64_t NewestPendingGpuWrite(uint64_t vaddr, uint64_t size);
 
 	GraphicContext&                                   m_graphics;
 	CommandScheduler&                                 m_scheduler;
@@ -183,6 +190,8 @@ private:
 	BufferMap                                         m_buffers;
 	PageTable                                         m_page_table;
 	RangeSet                                          m_gpu_modified_ranges;
+	// Ranges written from the GPU by each tick that may not have finished yet, oldest first.
+	std::deque<std::pair<uint64_t, RangeSet>>         m_pending_gpu_writes;
 	// GPU-written bytes whose download is in flight (a CPU fault elsewhere on their page did not
 	// wait for it). Their guest copy is stale until then, so uploads must not send it back.
 	RangeSet                                          m_async_download_ranges;

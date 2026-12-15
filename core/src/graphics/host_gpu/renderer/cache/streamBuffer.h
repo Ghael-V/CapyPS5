@@ -54,6 +54,11 @@ public:
 	[[nodiscard]] uint64_t           Size() const noexcept { return m_size; }
 	[[nodiscard]] std::span<uint8_t> Mapped() const noexcept { return m_mapped; }
 	[[nodiscard]] bool               IsCoherent() const noexcept { return m_coherent; }
+	[[nodiscard]] bool               IsHostVisible() const noexcept { return m_host_visible; }
+	// CPU view of a host-visible buffer, mapped on first use (nullptr when it cannot be). Reads
+	// through it follow InvalidateHostView; it does not change Mapped().
+	[[nodiscard]] const uint8_t*     HostView();
+	void                             InvalidateHostView(uint64_t offset, uint64_t size);
 	[[nodiscard]] MemoryUsage        Usage() const noexcept { return m_usage; }
 	[[nodiscard]] uint64_t           CpuAddress() const noexcept { return m_cpu_address; }
 	[[nodiscard]] vk::DeviceAddress BufferDeviceAddress() const noexcept;
@@ -84,6 +89,8 @@ public:
 	bool   is_deleted   = false;
 	int    stream_score = 0;
 	size_t lru_id       = 0;
+	// Scheduler tick of the newest command that writes the buffer from the GPU.
+	uint64_t last_gpu_write_tick = 0;
 
 protected:
 	[[nodiscard]] GraphicContext&   Graphics() const noexcept { return *m_graphics; }
@@ -104,7 +111,9 @@ private:
 	std::vector<VmaAllocation>    m_sparse_chunks;
 	uint64_t                      m_size;
 	bool                          m_coherent = false;
+	bool                          m_host_visible = false;
 	std::span<uint8_t>            m_mapped;
+	uint8_t*                      m_host_view = nullptr;
 };
 
 class StreamBuffer final: public Buffer {

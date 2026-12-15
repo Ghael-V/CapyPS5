@@ -49,6 +49,13 @@ void CommandBuffer::Begin() {
 void CommandBuffer::End() const {
 	EndRendering();
 	auto buffer = Handle();
+	// Make the command buffer's writes visible to the host once it completes: BufferCache reads
+	// finished GPU writes straight from buffer memory (direct_readback).
+	vk::MemoryBarrier host_barrier {};
+	host_barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
+	host_barrier.dstAccessMask = vk::AccessFlagBits::eHostRead;
+	buffer.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost, {},
+	                       host_barrier, {}, {});
 
 	auto result = buffer.end();
 

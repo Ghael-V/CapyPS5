@@ -302,6 +302,51 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	return true;
 }
 
+bool BufferCache::DownloadBufferMemoryDirect(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+	// CommandBuffer::End makes the writes of finished commands visible to the host.
+	if (!buffer.IsHostVisible() || NewestPendingGpuWrite(vaddr, size) != 0) {
+		return false;
+	}
+	{
+		// An asynchronous download still in flight would land after this one.
+		std::scoped_lock lock {m_async_download_lock};
+		if (m_async_download_ranges.Intersects(vaddr, size)) {
+			return false;
+		}
+	}
+	const auto* view = buffer.HostView();
+	if (view == nullptr) {
+		return false;
+	}
+	const auto buffer_address = buffer.CpuAddress();
+	uint64_t   copied         = 0;
+	m_memory_tracker.ForEachDownloadRange<false>(
+	    vaddr, size, [&](uint64_t address, uint64_t bytes) noexcept {
+		    m_memory_tracker.ValidateGpuDirtyPages(m_gpu_modified_ranges, address, bytes,
+		                                           "direct buffer download");
+		    m_gpu_modified_ranges.ForEachInRange(address, bytes, [&](uint64_t start, uint64_t end) {
+			    buffer.InvalidateHostView(start - buffer_address, end - start);
+			    Libs::LibKernel::Memory::WriteBacking(start, view + (start - buffer_address), end - start);
+			    copied += end - start;
+		    });
+		    m_gpu_modified_ranges.Subtract(address, bytes);
+	    });
+	Common::DebugFlags::FrameTrace("    direct download %llu bytes", static_cast<unsigned long long>(copied));
+	return true;
+}
+
+uint64_t BufferCache::NewestPendingGpuWrite(uint64_t vaddr, uint64_t size) {
+	while (!m_pending_gpu_writes.empty() && m_scheduler.IsFree(m_pending_gpu_writes.front().first)) {
+		m_pending_gpu_writes.pop_front();
+	}
+	for (auto it = m_pending_gpu_writes.rbegin(); it != m_pending_gpu_writes.rend(); ++it) {
+		if (it->second.Intersects(vaddr, size)) {
+			return it->first;
+		}
+	}
+	return 0;
+}
+
 BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
                          PageManager& page_manager, TextureCache& texture_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_fault_manager(graphics, scheduler, *this),
@@ -435,7 +480,11 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 	const bool log_fault = fault_log.Get() == 2 || (fault_log.Get() != 0 && !GuestGpu::IsGpuThread());
 	const auto fault_start = log_fault ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
 #endif
-	m_scheduler.Context().GetGpu().SendCommandSync([this, vaddr, size, is_write] {
+	// Filled by a waiting download for the fault log: ticks of the writer, the GPU and the recorder.
+	uint64_t fault_write_tick = 0, fault_known_tick = 0, fault_current_tick = 0;
+	bool     fault_host_visible = false;
+	bool     fault_direct       = false;
+	m_scheduler.Context().GetGpu().SendCommandSync([&, this, vaddr, size, is_write] {
 		if (is_write && !IsRegionRegistered(vaddr, size)) {
 			return;
 		}
@@ -479,6 +528,46 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			}
 			return;
 		}
+		// The writers of the buffer have finished: read their bytes from its memory instead of
+		// queueing a copy behind everything recorded since. `setprop debug.capy.direct_readback 0`
+		// always waits for a queued copy.
+		static Common::DebugFlags::CachedValue direct_readback("debug.capy.direct_readback", 1);
+		if (direct_readback.Get() != 0) {
+			const uint64_t direct_low  = std::max(Common::AlignDown(vaddr, TRACKER_PAGE_SIZE), buffer.CpuAddress());
+			const uint64_t direct_high = std::min(Common::AlignUp(vaddr + size, TRACKER_PAGE_SIZE),
+			                                      buffer.CpuAddress() + buffer.Size());
+			// Wait only for the newest tick that writes the faulting pages, not for the work
+			// recorded after it (a tick still recording is submitted first).
+			const uint64_t writer = direct_high > direct_low && buffer.IsHostVisible()
+			                            ? NewestPendingGpuWrite(direct_low, direct_high - direct_low)
+			                            : 0;
+			if (writer != 0) {
+				m_scheduler.Wait(writer);
+			}
+			if (direct_high > direct_low && DownloadBufferMemoryDirect(buffer, direct_low, direct_high - direct_low)) {
+				m_memory_tracker.UnmarkRegionAsGpuModified(direct_low, direct_high - direct_low);
+				// Sequential readers fault page after page: the GPU-written pages that follow,
+				// up to read_ahead_kb, come along when their writers have finished too.
+				static Common::DebugFlags::CachedValue direct_ahead_kb("debug.capy.read_ahead_kb", 256);
+				const uint64_t ahead_end = std::min(direct_high + static_cast<uint64_t>(std::max<int64_t>(
+				                                                     direct_ahead_kb.Get(), 0)) * 1024u,
+				                                    buffer.CpuAddress() + buffer.Size());
+				if (ahead_end > direct_high &&
+				    DownloadBufferMemoryDirect(buffer, direct_high, ahead_end - direct_high)) {
+					m_memory_tracker.UnmarkRegionAsGpuModified(direct_high, ahead_end - direct_high);
+				}
+				fault_write_tick = writer;
+				if (is_write) {
+					m_memory_tracker.MarkRegionAsCpuModified(vaddr, size);
+				}
+				fault_direct = true;
+				return;
+			}
+		}
+		fault_write_tick   = buffer.last_gpu_write_tick;
+		fault_known_tick   = m_scheduler.KnownGpuTick();
+		fault_current_tick = m_scheduler.CurrentTick();
+		fault_host_visible = buffer.IsHostVisible();
 		Common::DebugFlags::FrameTrace("  cpu fault download 0x%llx size=%llu write=%d buffer=0x%llx+%llu",
 		    static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(size), is_write ? 1 : 0,
 		    static_cast<unsigned long long>(buffer.CpuAddress()), static_cast<unsigned long long>(buffer.Size()));
@@ -535,10 +624,13 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write) {
 			}
 		}
 		__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Readback",
-		                    "%s %s 0x%llx size=%llu waited %lld us%s", name, is_write ? "write" : "read",
-		                    static_cast<unsigned long long>(vaddr),
+		                    "%s %s 0x%llx size=%llu waited %lld us%s ticks write=%llu gpu=%llu rec=%llu hv=%d%s", name,
+		                    is_write ? "write" : "read", static_cast<unsigned long long>(vaddr),
 		                    static_cast<unsigned long long>(size), static_cast<long long>(waited),
-		                    frames.c_str());
+		                    frames.c_str(), static_cast<unsigned long long>(fault_write_tick),
+		                    static_cast<unsigned long long>(fault_known_tick),
+		                    static_cast<unsigned long long>(fault_current_tick), fault_host_visible ? 1 : 0,
+		                    fault_direct ? " direct" : "");
 	}
 #endif
 }
@@ -985,6 +1077,15 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	}
 	if (is_written) {
 		m_gpu_modified_ranges.Add(vaddr, size);
+		const auto tick            = m_scheduler.CurrentTick();
+		buffer.last_gpu_write_tick = tick;
+		if (m_pending_gpu_writes.empty() || m_pending_gpu_writes.back().first != tick) {
+			while (!m_pending_gpu_writes.empty() && m_scheduler.IsFree(m_pending_gpu_writes.front().first)) {
+				m_pending_gpu_writes.pop_front();
+			}
+			m_pending_gpu_writes.emplace_back(tick, RangeSet {});
+		}
+		m_pending_gpu_writes.back().second.Add(vaddr, size);
 	}
 	return {&buffer, buffer.Offset(vaddr)};
 }

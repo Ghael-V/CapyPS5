@@ -135,7 +135,8 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 
 	VkMemoryPropertyFlags properties = 0;
 	vmaGetAllocationMemoryProperties(graphics.allocator, m_allocation, &properties);
-	m_coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+	m_coherent     = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+	m_host_visible = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
 	if (allocation_result.pMappedData != nullptr) {
 		m_mapped = {static_cast<uint8_t*>(allocation_result.pMappedData),
 		            static_cast<size_t>(size)};
@@ -143,6 +144,9 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 }
 
 Buffer::~Buffer() {
+	if (m_host_view != nullptr && m_mapped.empty()) {
+		vmaUnmapMemory(m_graphics->allocator, m_allocation);
+	}
 	if (m_buffer != nullptr) {
 		// A sparse buffer has no allocation of its own: this destroys only the buffer.
 		vmaDestroyBuffer(m_graphics->allocator, m_buffer, m_allocation);
@@ -236,6 +240,25 @@ void Buffer::Flush(uint64_t offset, uint64_t size) {
 		const auto result =
 		    vmaFlushAllocation(m_graphics->allocator, m_allocation, offset, size);
 		EXIT_NOT_IMPLEMENTED(static_cast<vk::Result>(result) != vk::Result::eSuccess);
+	}
+}
+
+const uint8_t* Buffer::HostView() {
+	if (!m_mapped.empty()) {
+		return m_mapped.data();
+	}
+	if (m_host_view == nullptr && m_host_visible && m_allocation != nullptr && !IsSparse()) {
+		void* data = nullptr;
+		if (vmaMapMemory(m_graphics->allocator, m_allocation, &data) == VK_SUCCESS) {
+			m_host_view = static_cast<uint8_t*>(data);
+		}
+	}
+	return m_host_view;
+}
+
+void Buffer::InvalidateHostView(uint64_t offset, uint64_t size) {
+	if (!IsCoherent() && size != 0 && offset <= Size() && size <= Size() - offset) {
+		(void)vmaInvalidateAllocation(m_graphics->allocator, m_allocation, offset, size);
 	}
 }
 
