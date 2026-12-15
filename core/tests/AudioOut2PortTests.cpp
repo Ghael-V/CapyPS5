@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright KytyPS5 contributors; based on Kyty, Copyright (c) 2021 InoriRus (MIT)
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "common/emulatorConfig.h"
 #include "libs/audio.h"
 #include "libs/audio_internal.h"
 #include "libs/errno.h"
@@ -36,6 +37,7 @@ size_t                            g_capture_bytes = 0;
 int                               g_next_device  = 1;
 int                               g_open_waiters = 0;
 bool                              g_block_opens  = false;
+Libs::Audio::AudioInternal::Format g_last_open_format = Libs::Audio::AudioInternal::Format::Unknown;
 
 void Check(bool value, const char* text) {
 	if (!value) {
@@ -110,8 +112,12 @@ PortParam MakeParam(uint32_t data_format = 0x200) {
 	return param;
 }
 
+// AudioOut2ContextResetParam's default number of channel ports in a context.
+constexpr int ContextPorts = 8;
+
 AudioOut2::AudioOut2ContextHandle CreateContext(uint32_t queue_depth = 4, uint32_t max_object_ports = 0) {
 	ContextParam param {};
+	param.max_ports                           = ContextPorts;
 	param.max_object_ports                    = max_object_ports;
 	param.queue_depth                         = queue_depth;
 	param.num_grains                          = 512;
@@ -130,6 +136,7 @@ AudioOut2::AudioOut2PortHandle CreatePort(AudioOut2::AudioOut2ContextHandle cont
 void TestUserSupportedAttributes() {
 	constexpr int invalid_param = static_cast<int32_t>(0x80268001u);
 	constexpr int busy          = static_cast<int32_t>(0x80268007u);
+	constexpr int invalid_user  = static_cast<int32_t>(0x80268010u);
 	AudioOut2::AudioOut2UserHandle user = 0;
 	Check(AudioOut2::AudioOut2UserCreate(1000, nullptr) == invalid_param,
 	      "null user handle output was accepted");
@@ -138,19 +145,21 @@ void TestUserSupportedAttributes() {
 	uint32_t port_attributes    = UINT32_MAX;
 	Check(AudioOut2::AudioOut2UserGetSupportedAttributes(user, &context_attributes,
 	                                                    &port_attributes) == OK &&
-	          context_attributes == 0 && port_attributes == 0x103,
+	          context_attributes == 0x13 && port_attributes == 0xe53,
 	      "user capabilities do not match implemented attributes");
 
+	// Either output may be null; both null is an error.
 	context_attributes = port_attributes = UINT32_MAX;
-	Check(AudioOut2::AudioOut2UserGetSupportedAttributes(user, nullptr, &port_attributes) ==
-	          invalid_param &&
-	          AudioOut2::AudioOut2UserGetSupportedAttributes(user, &context_attributes, nullptr) ==
-	              invalid_param &&
-	          context_attributes == UINT32_MAX && port_attributes == UINT32_MAX,
-	      "null capability outputs were accepted or modified");
+	Check(AudioOut2::AudioOut2UserGetSupportedAttributes(user, nullptr, &port_attributes) == OK &&
+	          port_attributes == 0xe53 &&
+	          AudioOut2::AudioOut2UserGetSupportedAttributes(user, &context_attributes, nullptr) == OK &&
+	          context_attributes == 0x13 &&
+	          AudioOut2::AudioOut2UserGetSupportedAttributes(user, nullptr, nullptr) == invalid_param,
+	      "a single null capability output was rejected");
+	context_attributes = port_attributes = UINT32_MAX;
 	for (const auto invalid: {AudioOut2::AudioOut2UserHandle {0}, UINTPTR_MAX}) {
 		Check(AudioOut2::AudioOut2UserGetSupportedAttributes(invalid, &context_attributes,
-		                                                    &port_attributes) == invalid_param &&
+		                                                    &port_attributes) == invalid_user &&
 		          context_attributes == UINT32_MAX && port_attributes == UINT32_MAX,
 		      "invalid user capabilities succeeded or modified outputs");
 	}
@@ -166,7 +175,7 @@ void TestUserSupportedAttributes() {
 	AudioOut2::AudioOut2ContextDestroy(context);
 	Check(AudioOut2::AudioOut2UserDestroy(user) == OK, "unused user destroy failed");
 	Check(AudioOut2::AudioOut2UserGetSupportedAttributes(user, &context_attributes,
-	                                                    &port_attributes) == invalid_param &&
+	                                                    &port_attributes) == invalid_user &&
 	          context_attributes == UINT32_MAX && port_attributes == UINT32_MAX &&
 	          AudioOut2::AudioOut2UserDestroy(user) == invalid_param,
 	      "destroyed user remained valid");
@@ -234,8 +243,15 @@ std::vector<std::vector<uint8_t>> OutputPcm() {
 	return g_output_pcm;
 }
 
+// A push plays the grains reserved by earlier advances, each with the PCM and attributes the
+// ports had at its advance; a full queue refuses the advance (NOT_READY).
+void Advance(AudioOut2::AudioOut2ContextHandle context) {
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "context advance failed");
+}
+
 std::vector<std::vector<uint8_t>> PushPcm(AudioOut2::AudioOut2ContextHandle context, size_t bytes) {
 	CaptureOutputPcm(bytes);
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "PCM push failed");
 	auto output = OutputPcm();
 	CaptureOutputPcm(0);
@@ -268,9 +284,10 @@ void TestFullTableRecovers() {
 	const auto                                  context = CreateContext();
 	const auto                                  param   = MakeParam();
 	std::vector<AudioOut2::AudioOut2PortHandle> ports;
-	ports.reserve(256);
+	ports.reserve(ContextPorts);
 
-	for (int i = 0; i < 256; i++) {
+	// Each context has its own table of max_ports channel ports.
+	for (int i = 0; i < ContextPorts; i++) {
 		AudioOut2::AudioOut2PortHandle port = 0;
 		Check(AudioOut2::AudioOut2PortCreate(context, AsParam(&param), &port) == OK,
 		      "port table filled early");
@@ -278,7 +295,8 @@ void TestFullTableRecovers() {
 	}
 
 	AudioOut2::AudioOut2PortHandle overflow = 0;
-	Check(AudioOut2::AudioOut2PortCreate(context, AsParam(&param), &overflow) != OK,
+	Check(AudioOut2::AudioOut2PortCreate(context, AsParam(&param), &overflow) ==
+	          static_cast<int32_t>(0x80268012u),
 	      "full port table accepted another port");
 
 	for (auto port: ports) {
@@ -314,9 +332,9 @@ void TestConcurrentCreates() {
 
 	for (int i = 0; i < thread_count; i++) {
 		Check(results[i] == OK, "concurrent port create failed");
-		PortState state {};
-		AudioOut2::AudioOut2PortGetState(ports[i], AsState(&state));
-		Check(state.num_channels == 8, "concurrent create lost its reserved slot");
+		// A port that lost its slot is unknown: setting no attributes then fails with INVALID_PORT.
+		Check(AudioOut2::AudioOut2PortSetAttributes(ports[i], nullptr, 0) == OK,
+		      "concurrent create lost its reserved slot");
 		AudioOut2::AudioOut2PortDestroy(ports[i]);
 	}
 	Check(LiveDeviceCount() == 0, "concurrent create leaked a device");
@@ -352,9 +370,12 @@ void TestSynchronousDevicePushBypassesModelledQueue() {
 	SetPcm(port, pcm);
 	ResetOutputCalls();
 
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "first sync push failed");
-	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK,
+	SetPcm(port, pcm);
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == OK,
 	      "device-paced sync push was blocked by modelled queue");
+	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "second sync push failed");
 	const auto calls = OutputCalls();
 	Check(calls.size() == 2, "sync pushes did not reach the device backend");
 	Check(calls[0] && calls[1], "sync pushes lost their blocking mode");
@@ -374,11 +395,15 @@ void TestFloat12ChannelPortOutputsPcm() {
 	PortState state {};
 	Check(AudioOut2::AudioOut2PortGetState(port, AsState(&state)) == OK,
 	      "12-channel port state query failed");
-	Check(state.num_channels == 12, "12-channel port lost its guest channel count");
+	// The state reports at most the output route's channels; the device opens with all 12.
+	Check(state.num_channels >= 1 && state.num_channels <= 12 &&
+	          g_last_open_format == Libs::Audio::AudioInternal::Format::Float12Ch,
+	      "12-channel port lost its guest channel count");
 
 	float pcm[512 * 12] {};
 	SetPcm(port, pcm);
 	ResetOutputCalls();
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "12-channel PCM push failed");
 	const auto calls = OutputCalls();
 	Check(calls.size() == 1 && calls[0], "12-channel PCM did not reach the device backend");
@@ -399,15 +424,19 @@ void TestAsynchronousDevicePushKeepsQueueBounded() {
 	SetPcm(port, pcm);
 	ResetOutputCalls();
 
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 0) == OK, "first async push failed");
-	Check(AudioOut2::AudioOut2ContextPush(context, 0) != OK,
+	Check(AudioOut2::AudioOut2ContextAdvance(context) != OK,
 	      "full async queue accepted another buffer");
+	Check(AudioOut2::AudioOut2ContextPush(context, 0) == OK, "push without a reservation failed");
 	const auto calls = OutputCalls();
 	Check(calls.size() == 1 && !calls[0], "rejected async push reached the device backend");
 
 	uint32_t queued    = 0;
 	uint32_t available = 0;
-	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &queued, &available) == OK,
+	// A full queue reports its level with NOT_READY.
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &queued, &available) ==
+	          static_cast<int32_t>(0x80268008u),
 	      "queue-level query failed");
 	Check(queued == 1 && available == 0, "async queue level does not match accepted pushes");
 
@@ -423,8 +452,11 @@ void TestHandleWithoutPcmDoesNotBypassQueue() {
 	      "device port create failed");
 	ResetOutputCalls();
 
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "empty sync push failed");
-	Check(AudioOut2::AudioOut2ContextPush(context, 0) != OK,
+	Advance(context);
+	Check(AudioOut2::AudioOut2ContextPush(context, 0) == OK, "empty async push failed");
+	Check(AudioOut2::AudioOut2ContextAdvance(context) != OK,
 	      "handle without PCM bypassed queue backpressure");
 	Check(OutputCalls().empty(), "empty push reached the device backend");
 
@@ -453,6 +485,7 @@ void TestPcmCopiedBeforeScratchBufferReuse() {
 
 	const auto pcm_bytes = scratch.size() * sizeof(float);
 	CaptureOutputPcm(pcm_bytes);
+	Advance(context);
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "shared-buffer push failed");
 	const auto output = OutputPcm();
 	Check(output.size() == 2, "shared-buffer push did not output both ports");
@@ -471,9 +504,13 @@ void TestPortGainAndValidation() {
 	const auto context = CreateContext();
 	const auto port = CreatePort(context, MakeParam());
 	std::vector<float> pcm(512 * 2, 0.25f);
-	SetPcm(port, pcm.data());
+	// Each advance takes the PCM set for its grain, so every push sets it again (as a game does).
+	std::vector<float> grain_pcm = pcm;
 	auto check_output = [&](const std::array<float, 2>& gain, float expected_pcm) {
-		CheckSamples(PushPcm(context, pcm.size() * sizeof(float)).at(0), {expected_pcm},
+		SetPcm(port, grain_pcm.data());
+		const auto output = PushPcm(context, pcm.size() * sizeof(float));
+		Check(!output.empty(), "gain push produced no output");
+		CheckSamples(output[0], {expected_pcm},
 		             "gain modified stored PCM");
 		std::lock_guard lock(g_device_mutex);
 		Check(g_output_gains.size() == 1 && g_output_gains[0] == gain,
@@ -488,8 +525,7 @@ void TestPortGainAndValidation() {
 
 	const std::array gain {0.5f, 0.25f};
 	SetAttribute(port, 1, gain);
-	std::fill(pcm.begin(), pcm.end(), 0.75f);
-	SetPcm(port, pcm.data());
+	std::fill(grain_pcm.begin(), grain_pcm.end(), 0.75f);
 	check_output(gain, 0.75f);
 
 	std::fill(pcm.begin(), pcm.end(), -0.25f);
@@ -499,20 +535,35 @@ void TestPortGainAndValidation() {
 		const std::array invalid_gain {1.0f, invalid};
 		const Attribute attributes[] {{0, 0, &replacement, sizeof(replacement)},
 		                              {1, 0, &invalid_gain, sizeof(invalid_gain)}};
-		Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(attributes), 2) ==
-		          static_cast<int32_t>(0x80268001u), "invalid gain was accepted");
-		check_output(gain, 0.75f);
+		// An invalid attribute is skipped and the valid ones beside it apply (KytyPS5 #2770):
+		// the replacement PCM plays with the previous gain.
+		Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(attributes), 2) == OK,
+		      "valid attributes beside an invalid gain were rejected");
+		const auto output = PushPcm(context, pcm.size() * sizeof(float));
+		Check(!output.empty(), "replacement PCM produced no output");
+		CheckSamples(output[0], {-0.25f}, "replacement PCM beside an invalid gain was dropped");
+		std::lock_guard lock(g_device_mutex);
+		Check(g_output_gains.size() == 1 && g_output_gains[0] == gain, "invalid gain was applied");
 	}
 	for (const Attribute attribute: {Attribute {1, 0, nullptr, sizeof(gain)},
 	                                Attribute {1, 0, &gain, sizeof(float)}}) {
-		Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(&attribute), 1) ==
-		          static_cast<int32_t>(0x80268001u), "malformed gain was accepted");
+		Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(&attribute), 1) == OK,
+		      "malformed gain was not skipped");
+		check_output(gain, 0.75f);
 	}
+	// The first of duplicated attributes applies; the rest are skipped.
+	const std::array other_gain {0.125f, 0.125f};
 	const Attribute duplicates[] {{0, 0, &replacement, sizeof(replacement)},
-	                              {1, 0, &gain, sizeof(gain)}, {1, 0, &gain, sizeof(gain)}};
-	Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(duplicates), 3) ==
-	          static_cast<int32_t>(0x80268001u), "duplicate gain attributes were accepted");
-	check_output(gain, 0.75f);
+	                              {1, 0, &gain, sizeof(gain)}, {1, 0, &other_gain, sizeof(other_gain)}};
+	Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(duplicates), 3) == OK,
+	      "duplicate gain attributes were rejected");
+	{
+		const auto output = PushPcm(context, pcm.size() * sizeof(float));
+		Check(!output.empty(), "duplicate-attribute push produced no output");
+		CheckSamples(output[0], {-0.25f}, "duplicate attributes lost the PCM");
+		std::lock_guard lock(g_device_mutex);
+		Check(g_output_gains.size() == 1 && g_output_gains[0] == gain, "a later duplicate gain applied");
+	}
 	AudioOut2::AudioOut2ContextDestroy(context);
 }
 
@@ -533,12 +584,14 @@ void TestObjectGainAndAmbisonics() {
 		std::vector<int16_t> integer(512, 16384);
 		const void* pcm = format == 0x100 ? static_cast<const void*>(floating.data()) : integer.data();
 		constexpr auto output_bytes = 512 * 2 * sizeof(float);
+		// An object port's other attributes freeze after each SetAttributes call until the next
+		// advance, and the PCM is copied when set.
 		SetPcm(object, pcm);
 		std::fill(floating.begin(), floating.end(), 0.0f);
 		std::fill(integer.begin(), integer.end(), 0);
 		SetAttribute(object, 1, 0.0f);
 		SetAttribute(object, 8, 65u);
-		for (int push = 0; push < 2; push++) {
+		{
 			const auto output = PushPcm(context, output_bytes);
 			Check(output.size() == 1, "object-only push did not output exactly once");
 			CheckSamples(output[0], {0.5f * half_power, 0.5f * half_power},
@@ -546,25 +599,24 @@ void TestObjectGainAndAmbisonics() {
 		}
 		std::fill(floating.begin(), floating.end(), 0.5f);
 		std::fill(integer.begin(), integer.end(), 16384);
-		for (const auto& test: cases) {
-			Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "context advance failed");
-			const Pcm input {pcm};
-			const float gain = 0.5f;
+		const auto set_object = [&](uint32_t channel, float gain) {
+			const Pcm       input {pcm};
 			const Attribute attributes[] {{0, 0, &input, sizeof(input)}, {1, 0, &gain, sizeof(gain)},
-			                              {8, 0, &test.channel, sizeof(test.channel)}};
+			                              {8, 0, &channel, sizeof(channel)}};
 			Check(AudioOut2::AudioOut2PortSetAttributes(object, AsAttribute(attributes), 3) == OK,
 			      "object attributes could not be set atomically with PCM first");
+		};
+		for (const auto& test: cases) {
 			for (int push = 0; push < 2; push++) {
-				CheckSamples(PushPcm(context, output_bytes).at(0), {0.25f * test.left, 0.25f * test.right},
+				set_object(test.channel, 0.5f);
+				const auto output = PushPcm(context, output_bytes);
+				Check(output.size() == 1, "object push did not output exactly once");
+				CheckSamples(output[0], {0.25f * test.left, 0.25f * test.right},
 				             "object gain or ambisonics decoded incorrectly or accumulated across pushes");
 			}
 		}
-		AudioOut2::AudioOut2ContextAdvance(context);
-		SetAttribute(object, 8, UINT32_MAX);
-		SetAttribute(object, 1, 0.0f);
-		SetPcm(object, pcm);
+		set_object(UINT32_MAX, 0.0f);
 		CheckSamples(PushPcm(context, output_bytes).at(0), {0.0f}, "zero gain did not mute object");
-		AudioOut2::AudioOut2ContextAdvance(context);
 		SetPcm(object, pcm);
 		CheckSamples(PushPcm(context, output_bytes).at(0), {0.0f}, "object gain did not persist");
 		AudioOut2::AudioOut2ContextDestroy(context);
@@ -580,26 +632,32 @@ void TestObjectBusRouting() {
 	const auto first = CreatePort(context, MakeParam());
 	const auto second = CreatePort(context, MakeParam());
 	std::vector<float> bed(512 * 2, 0.125f);
-	SetPcm(first, bed.data());
-	SetPcm(second, bed.data());
 	auto param = MakeParam(0x100);
 	param.port_type = 0x100;
-	std::vector<float> object_pcm(512, 0.25f);
-	SetPcm(CreatePort(context, param), object_pcm.data());
+	const auto object = CreatePort(context, param);
 	param.user_handle = other_user;
-	SetPcm(CreatePort(context, param), object_pcm.data());
-	std::fill(object_pcm.begin(), object_pcm.end(), 1.0f);
-	SetPcm(CreatePort(other_context, param), object_pcm.data());
+	const auto other_user_object = CreatePort(context, param);
+	const auto other_context_object = CreatePort(other_context, param);
+	std::vector<float> object_pcm(512, 0.25f);
+	std::vector<float> other_context_pcm(512, 1.0f);
+	// Each advance takes the PCM set for its grain: set every port's PCM before each push.
+	const auto set_grain = [&](bool beds) {
+		SetPcm(first, beds ? bed.data() : nullptr);
+		SetPcm(second, beds ? bed.data() : nullptr);
+		SetPcm(object, object_pcm.data());
+		SetPcm(other_user_object, object_pcm.data());
+	};
+	SetPcm(other_context_object, other_context_pcm.data());
 	constexpr auto bytes = 512 * 2 * sizeof(float);
 	for (int push = 0; push < 2; push++) {
+		set_grain(true);
 		const auto output = PushPcm(context, bytes);
 		Check(output.size() == 3, "object bus was missing or queued more than once");
 		CheckSamples(output[0], {0.125f}, "objects modified first bed");
 		CheckSamples(output[1], {0.125f}, "objects modified second bed");
 		CheckSamples(output[2], {0.35355339f}, "MAIN objects failed to mix across users or leaked contexts");
 	}
-	SetPcm(first, nullptr);
-	SetPcm(second, nullptr);
+	set_grain(false);
 	CheckSamples(PushPcm(context, bytes).at(0), {0.35355339f}, "object output depended on bed PCM");
 	AudioOut2::AudioOut2ContextDestroy(context);
 	Check(LiveDeviceCount() == 1, "context destroy closed another context's object device");
@@ -613,9 +671,10 @@ void TestObjectBusRouting() {
 
 namespace Libs::Audio::AudioInternal {
 
-int AudioOutOpen(int type, uint32_t /*samples_num*/, uint32_t /*freq*/, Format /*format*/) {
+int AudioOutOpen(int type, uint32_t /*samples_num*/, uint32_t /*freq*/, Format format) {
 	std::unique_lock lock(g_device_mutex);
 	const int        handle = g_next_device++;
+	g_last_open_format      = format;
 	g_live_devices.push_back(handle);
 	if (type != 10) {
 		g_device_backed_handles.push_back(handle);
@@ -670,9 +729,17 @@ uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
 	return now.fetch_add(1000);
 }
 
+// A title built with the current SDK: every AudioOut2 attribute is supported.
+int KYTY_SYSV_ABI KernelGetProsperoCompiledSdkVersion(uint32_t* version) {
+	*version = 0x10000000;
+	return 0;
+}
+
 } // namespace Libs::LibKernel
 
 int main() {
+	// The attribute and output queries read the emulator configuration.
+	Config::Initialize();
 	Check(AudioOut2::AudioOut2UserCreate(1000, &g_user_handle) == OK, "test user create failed");
 	TestUserSupportedAttributes();
 	TestSlotReuse();
