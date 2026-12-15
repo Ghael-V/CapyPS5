@@ -313,8 +313,19 @@ void DecodeSmrd(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index
 	} else {
 		word1 = offset << 25u; // an SGPR holding a byte offset
 	}
-	// The opcodes are the gfx10 SMEM ones (S_DCACHE_INV aside, which shaders do not issue).
-	const std::array<uint32_t, 2> words {sbase | (sdst << 6u) | (opcode << 18u) | SmemPrefix, word1};
+	// The load opcodes are the gfx10 SMEM ones. The cache and clock ones moved: s_dcache_inv_vol
+	// (0x1d) and s_dcache_inv (0x1f) are gfx10 S_DCACHE_INV (0x20; 0x21 is S_DCACHE_WB). s_memtime
+	// (0x1e) is gfx10 0x24, which we do not decode; S_MEMREALTIME (0x25) gives the same 64-bit
+	// monotonic counter in the same SGPR pair, only at another rate.
+	uint32_t smem_opcode = opcode;
+	switch (opcode) {
+		case 0x1du:
+		case 0x1fu: smem_opcode = 0x20u; break;
+		case 0x1eu: smem_opcode = 0x25u; break;
+		default: break;
+	}
+	const std::array<uint32_t, 2> words {sbase | (sdst << 6u) | (smem_opcode << 18u) | SmemPrefix,
+	                                     word1};
 	DecodeSmem(pc, words, 0, inst);
 	Restore(inst, code, word_index, count, opcode);
 }
