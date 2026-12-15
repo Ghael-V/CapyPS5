@@ -968,7 +968,8 @@ public:
 			{
 				std::lock_guard lock(mutex);
 				if (state == State::Playing) {
-					was_playing       = true;
+					// The end of the source already posted STATE_STOP (TakeEndOfFile).
+					was_playing       = !end_of_file_reported;
 					was_playing_video = video_id.has_value();
 				}
 				state = State::Stopped;
@@ -1151,6 +1152,21 @@ public:
 		--pending_loop_warnings;
 		return AVPLAYER_WARNING_LOOPING_BACK;
 	}
+	// True once when a source that does not loop has played to its end. The caller then posts the
+	// LOOPING_BACK warning and STATE_STOP: Unreal's media player treats only that warning as the end
+	// of a movie, so an intro played without it never finishes. Console order is unverified.
+	// `debug.capy.avplayer_eof_events 0` turns it off.
+	// Adapted from AnyPS5 ead67b52e0 (AnyPS5 contributors).
+	bool TakeEndOfFile() {
+		static Common::DebugFlags::CachedValue enabled("debug.capy.avplayer_eof_events", 1);
+		std::lock_guard lock(mutex);
+		if (end_of_file_reported || state != State::Playing || loop || pipeline_failed ||
+		    !DrainedNoLock() || enabled.Get() == 0) {
+			return false;
+		}
+		end_of_file_reported = true;
+		return true;
+	}
 
 private:
 	enum class State { Ready, Playing, Stopped };
@@ -1205,6 +1221,7 @@ private:
 		seek_video_frame_pending = false;
 		last_output_loop_offset  = 0;
 		pending_loop_warnings    = 0;
+		end_of_file_reported     = false;
 	}
 	void AutoEnable() {
 		for (uint32_t i = 0; i < fmt->nb_streams; i++) {
@@ -1849,6 +1866,7 @@ private:
 	uint64_t                                 start_time_ms = 0;
 	uint64_t                                 last_output_loop_offset = 0;
 	uint32_t                                 pending_loop_warnings   = 0;
+	bool                                     end_of_file_reported    = false;
 	std::chrono::steady_clock::time_point    clock_start {};
 	std::chrono::steady_clock::time_point    pause_time {};
 	std::chrono::steady_clock::duration      paused_extra {};
@@ -1878,6 +1896,10 @@ static void pump_warnings(AvPlayerInternal* h) {
 	std::vector<EventQueue::Event> warnings;
 	while (auto w = h->source->TakeWarning()) {
 		warnings.emplace_back(AVPLAYER_EVENT_WARNING_ID, *w);
+	}
+	if (h->source->TakeEndOfFile()) {
+		warnings.emplace_back(AVPLAYER_EVENT_WARNING_ID, AVPLAYER_WARNING_LOOPING_BACK);
+		warnings.emplace_back(AVPLAYER_EVENT_STATE_STOP, std::nullopt);
 	}
 	h->events->Post(warnings);
 }
@@ -2210,7 +2232,18 @@ Bool KYTY_SYSV_ABI AvPlayerGetAudioData(AvPlayerInternal* h, AvPlayerFrameInfo* 
 }
 Bool KYTY_SYSV_ABI AvPlayerIsActive(AvPlayerInternal* h) {
 	PRINT_NAME();
-	return h != nullptr && (h->source == nullptr || h->source->Active());
+	if (h == nullptr) {
+		return 0;
+	}
+	if (h->source == nullptr) {
+		return 1;
+	}
+	if (h->source->Active()) {
+		return 1;
+	}
+	// A title may only poll this once the frames stop: report the end of the source here too.
+	pump_warnings(h);
+	return 0;
 }
 uint64_t KYTY_SYSV_ABI AvPlayerCurrentTime(AvPlayerInternal* h) {
 	PRINT_NAME();
