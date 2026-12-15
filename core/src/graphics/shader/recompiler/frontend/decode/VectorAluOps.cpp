@@ -1605,10 +1605,42 @@ bool SupportsNativeVop3Clamp(Opcode opcode) {
 	       opcode == Opcode::V_MUL_HI_I32_I24 || opcode == Opcode::V_MUL_HI_U32_U24;
 }
 
+// Clamp bits that do not change the integer result on RDNA2 (measured on gfx1036 by AnyPS5 over
+// 1024 inputs per form). V_CVT_I16_F16 is absent: its clamp is already handled natively.
+bool IgnoresVop3Clamp(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_CVT_FLR_I32_F32:
+		case Opcode::V_CVT_RPI_I32_F32:
+		case Opcode::V_FREXP_EXP_I32_F32:
+		case Opcode::V_CVT_PKNORM_I16_F32:
+		case Opcode::V_CVT_PKNORM_U16_F32: return true;
+		default: return false;
+	}
+}
+
+// Output multipliers (mul:2, mul:4, div:2) that do not change the integer result on RDNA2.
+bool IgnoresVop3OutputMultiplier(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_CVT_I32_F32:
+		case Opcode::V_CVT_U32_F32:
+		case Opcode::V_CVT_I16_F16:
+		case Opcode::V_CVT_U16_F16: return true;
+		default: return false;
+	}
+}
+
 bool HasUnsupportedNativeVop3Modifiers(Opcode opcode, bool permlane, bool mad_mix,
                                        bool carry_in_out, bool scalar_dst, uint32_t abs,
                                        uint32_t op_sel, uint32_t clamp, uint32_t omod,
                                        uint32_t neg) {
+	// The decoder stores clamp and omod only for opcodes with native support, so treating these
+	// bits as absent leaves the translation unchanged.
+	if (IgnoresVop3Clamp(opcode)) {
+		clamp = 0u;
+	}
+	if (IgnoresVop3OutputMultiplier(opcode)) {
+		omod = 0u;
+	}
 	const bool source_modifiers = SupportsNativeVop3SourceModifiers(opcode);
 	const bool result_modifiers = SupportsNativeVop3ResultModifiers(opcode);
 	const bool clamp_modifier   = SupportsNativeVop3Clamp(opcode);
