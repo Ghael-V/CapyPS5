@@ -147,6 +147,14 @@
    "description": "AudioOut2: commit a grain on a push without a reservation, as before the fix, for games that push without advancing."
   },
   {
+   "key": "audio_volume_range",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "A game's request to set a main audio output louder than full volume fails, as on the console, instead of amplifying it. On by default. Off accepts any volume again."
+  },
+  {
    "key": "audiodec_mp3",
    "tier": "allow",
    "type": "bool",
@@ -161,6 +169,14 @@
    "default": "true",
    "source": "hidden",
    "description": "When a video that does not loop reaches its end, report the end events some engines wait for. On by default: intro videos that never finish then continue. Off if a game skips or restarts videos."
+  },
+  {
+   "key": "avplayer_source_origin",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Video playback times count from the start of the video file, so videos whose file starts at a later time play and seek correctly. On by default: such videos no longer freeze. Off uses the file's absolute times."
   },
   {
    "key": "batch_gpu_unmap",
@@ -775,6 +791,14 @@
    "description": "Report a 4K display to the game instead of 1080p. Games that size rendering from the output then render about four times the pixels; only for games that need a 4K output."
   },
   {
+   "key": "pad_open_once",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "The controller port opens once: opening it again fails as on the console and the game keeps its first handle. On by default. Off hands the same handle out again, in case a game stops getting input."
+  },
+  {
    "key": "pass_fresh_reuse",
    "tier": "allow",
    "type": "bool",
@@ -917,6 +941,14 @@
    "default": "true",
    "source": "hidden",
    "description": "The loader resolves thread-local variables imported from other modules. On by default: games that stopped at launch start. Off restores the old handling, which stops on them."
+  },
+  {
+   "key": "tls_late_relocs",
+   "tier": "risky",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Thread-local variables of a module that point into a library loaded later are fixed for threads created afterwards too. On by default. Off restores the old handling, where those threads kept an unresolved value."
   },
   {
    "key": "trophy2_lenient_register",

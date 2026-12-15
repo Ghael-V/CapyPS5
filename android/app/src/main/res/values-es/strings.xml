@@ -432,6 +432,10 @@
     <string name="ai_setting_fetch_offset_once">Desplazamientos de dibujo una vez</string>
     <string name="ai_setting_fresh_backing">Copias rápidas de memoria del juego</string>
     <string name="ai_setting_gfx7_volume_pairs">Texturas de volumen y por capas de PS4</string>
+    <string name="ai_setting_audio_volume_range">Límite de volumen del audio principal</string>
+    <string name="ai_setting_avplayer_source_origin">Tiempos de vídeo desde el inicio del archivo</string>
+    <string name="ai_setting_pad_open_once">Abrir el puerto del mando una sola vez</string>
+    <string name="ai_setting_tls_late_relocs">Variables de hilo de bibliotecas tardías</string>
     <string name="ai_setting_half_border_point_edge">Borde medio con filtro puntual</string>
     <string name="ai_setting_htile_handover">Traspaso de borrados de profundidad</string>
     <string name="ai_setting_indirect_table_cap">Tablas de texturas acotadas</string>
