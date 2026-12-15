@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright KytyPS5 contributors; based on Kyty, Copyright (c) 2021 InoriRus (MIT)
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "common/debugFlags.h"
 #include "common/emulatorConfig.h"
 #include "common/trophies.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -378,20 +379,36 @@ static int KYTY_SYSV_ABI NpTrophy2CreateContext(int* context, int user_id, uint3
 
 static int KYTY_SYSV_ABI NpTrophy2RegisterContext(int context, int handle, uint64_t options) {
 	PRINT_NAME();
+	// A console always has the title's trophy configuration installed, and titles treat
+	// TITLE_CONF_NOT_INSTALLED as fatal. Lenient registration (`debug.capy.trophy2_lenient_register`,
+	// default 1) succeeds when the package cannot be read (later queries report NOT_REGISTERED), when
+	// the context is registered again, and with unknown options.
+	// Adapted from AnyPS5 8fb56a0b49 and dcbdc4b783 (AnyPS5 contributors).
+	static Common::DebugFlags::CachedValue lenient_flag("debug.capy.trophy2_lenient_register", 1);
+	const bool       lenient = lenient_flag.Get() != 0;
 	std::scoped_lock lock(g_trophy_mutex);
 	const auto       it = g_contexts.find(context);
 	if (it == g_contexts.end()) {
 		return NP_TROPHY2_ERROR_INVALID_CONTEXT;
 	}
 	if (options != 0) {
-		return NP_TROPHY2_ERROR_INVALID_ARGUMENT;
+		if (!lenient) {
+			return NP_TROPHY2_ERROR_INVALID_ARGUMENT;
+		}
+		LOGF("[Trophy] RegisterContext: ignoring options 0x%016" PRIx64 "\n", options);
 	}
 	if (it->second.state != nullptr) {
-		return static_cast<int>(0x80553921); // ALREADY_REGISTERED
+		return lenient ? 0 : static_cast<int>(0x80553921); // ALREADY_REGISTERED
 	}
 	it->second.state = LoadTrophyState(it->second.key);
-	return it->second.state != nullptr ? 0
-	                                   : static_cast<int>(0x8055391e); // TITLE_CONF_NOT_INSTALLED
+	if (it->second.state != nullptr) {
+		return 0;
+	}
+	if (lenient) {
+		LOGF("[Trophy] RegisterContext: no readable trophy package, registering without trophies\n");
+		return 0;
+	}
+	return static_cast<int>(0x8055391e); // TITLE_CONF_NOT_INSTALLED
 }
 
 static int KYTY_SYSV_ABI NpTrophy2GetGameInfo(int context, int handle,
