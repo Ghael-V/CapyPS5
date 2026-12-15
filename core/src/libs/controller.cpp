@@ -1059,6 +1059,14 @@ int GameController::OpenPort(int user_id, int type, int index) {
 	if (!PadOpenArgsAreValid(user_id, type, index)) {
 		return PAD_ERROR_INVALID_ARG;
 	}
+	// The single port opens once: another open fails with ALREADY_OPENED, as on the console, and
+	// the caller keeps the handle scePadGetHandle returns. Handing the same handle out again let
+	// one pad look like several connected controllers. `setprop debug.capy.pad_open_once 0`
+	// hands it out again.
+	static Common::DebugFlags::CachedValue open_once("debug.capy.pad_open_once", 1);
+	if (open_once.Get() != 0 && m_port_state == PortState::Open) {
+		return PAD_ERROR_ALREADY_OPENED;
+	}
 	m_port_state = PortState::Open;
 	return PAD_HANDLE;
 }
