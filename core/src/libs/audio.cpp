@@ -6,6 +6,7 @@
 #include "libs/audio.h"
 
 #include "common/assert.h"
+#include "common/debugFlags.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
@@ -103,7 +104,7 @@ public:
 	bool     AudioOutClose(Id handle);
 	bool     AudioOutValid(Id handle);
 	bool     AudioOutHasDevice(Id handle);
-	bool     AudioOutSetVolume(Id handle, uint32_t bitflag, const int* volume);
+	int      AudioOutSetVolume(Id handle, uint32_t bitflag, const int* volume);
 	uint32_t AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking = true);
 	bool     AudioOutGetStatus(Id handle, int* type, int* channels_num);
 
@@ -531,11 +532,24 @@ bool Audio::AudioOutGetStatus(Id handle, int* type, int* channels_num) {
 	return false;
 }
 
-bool Audio::AudioOutSetVolume(Id handle, uint32_t bitflag, const int* volume) {
+int Audio::AudioOutSetVolume(Id handle, uint32_t bitflag, const int* volume) {
 	Common::LockGuard lock(m_mutex);
 
 	if (AudioOutValid(handle)) {
 		auto& port = m_out_ports[handle.GetId()];
+
+		// A MAIN port takes volumes from 0 to 32768 (unity gain) only: any other value fails the
+		// whole call with INVALID_VOLUME before a channel changes, instead of amplifying.
+		// `setprop debug.capy.audio_volume_range 0` accepts any value. Adapted from AnyPS5
+		// (AnyPS5 contributors).
+		static Common::DebugFlags::CachedValue volume_range("debug.capy.audio_volume_range", 1);
+		if (volume_range.Get() != 0 && port.type == AUDIO_OUT_PORT_TYPE_MAIN) {
+			for (int i = 0; i < port.channels_num; i++) {
+				if (((bitflag >> static_cast<uint32_t>(i)) & 1u) != 0 && (volume[i] < 0 || volume[i] > 32768)) {
+					return AUDIO_OUT_ERROR_INVALID_VOLUME;
+				}
+			}
+		}
 
 		for (int i = 0; i < port.channels_num; i++, bitflag >>= 1u) {
 			auto bit = bitflag & 0x1u;
@@ -547,10 +561,10 @@ bool Audio::AudioOutSetVolume(Id handle, uint32_t bitflag, const int* volume) {
 			}
 		}
 
-		return true;
+		return OK;
 	}
 
-	return false;
+	return AUDIO_OUT_ERROR_INVALID_PORT;
 }
 
 uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking) {
@@ -972,11 +986,7 @@ int KYTY_SYSV_ABI AudioOutSetVolume(int handle, uint32_t flag, int* vol) {
 	EXIT_IF(g_audio == nullptr);
 	EXIT_NOT_IMPLEMENTED(vol == nullptr);
 
-	if (!g_audio->AudioOutSetVolume(Audio::Id(handle), flag, vol)) {
-		return AUDIO_OUT_ERROR_INVALID_PORT;
-	}
-
-	return OK;
+	return g_audio->AudioOutSetVolume(Audio::Id(handle), flag, vol);
 }
 
 int KYTY_SYSV_ABI AudioOutOutputs(AudioOutOutputParam* param, uint32_t num) {
