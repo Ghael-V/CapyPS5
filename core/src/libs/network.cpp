@@ -30,6 +30,7 @@
 #include "cpu/cpuBackend.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/debugFlags.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
@@ -55,6 +56,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace Libs::LibKernel {
+void KernelDispatchPendingSignalForCurrentThread();
+} // namespace Libs::LibKernel
 
 namespace Libs::Network {
 
@@ -981,6 +986,18 @@ constexpr int SOCKET_ABORT_FLAG_VALID_MASK             = SOCKET_ABORT_FLAG_RCV_P
 // Blocking waits are cut into slices this long so that an abort or a close reaches them.
 constexpr int SOCKET_WAIT_SLICE_MS = 50;
 
+// Runs the guest signals queued for this thread between two wait slices, so that a thread parked in
+// recv, epoll or select still answers a stop-the-world suspend request (an IL2CPP/Boehm collector
+// waits for every thread to acknowledge its signal). Call it only with no network lock held: the
+// handler may call back into the network library. `debug.capy.net_wait_signals 0` turns it off.
+// Adapted from AnyPS5 4bb919bdd9 (AnyPS5 contributors).
+static void DispatchGuestSignalsDuringWait() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.net_wait_signals", 1);
+	if (enabled.Get() != 0) {
+		LibKernel::KernelDispatchPendingSignalForCurrentThread();
+	}
+}
+
 struct EpollRegistration {
 	int           id = -1;
 	NetEpollEvent event {};
@@ -1426,6 +1443,7 @@ static int WaitSocketReady(SocketTransport& transport, NativeSocket socket, size
 		if (ready > 0 || (ready < 0 && errno != EINTR)) {
 			break;
 		}
+		DispatchGuestSignalsDuringWait();
 	}
 	{
 		std::lock_guard lock(transport.abort_mutex);
@@ -1486,6 +1504,45 @@ static int SelectSockets(int nfds, fd_set* readfds, fd_set* writefds, fd_set* ex
 			if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
 				return result;
 			}
+		}
+	}
+#else
+	// Wait in slices and run the queued guest signals between them (see
+	// DispatchGuestSignalsDuringWait). Adapted from AnyPS5 4bb919bdd9 (AnyPS5 contributors).
+	(void)stream_reads;
+	if (timeout == nullptr || timeout->tv_sec > 0 || timeout->tv_usec > 0) {
+		const fd_set requested_read   = readfds != nullptr ? *readfds : fd_set {};
+		const fd_set requested_write  = writefds != nullptr ? *writefds : fd_set {};
+		const fd_set requested_except = exceptfds != nullptr ? *exceptfds : fd_set {};
+		std::optional<std::chrono::steady_clock::time_point> deadline;
+		if (timeout != nullptr) {
+			deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout->tv_sec) +
+			           std::chrono::microseconds(timeout->tv_usec);
+		}
+		for (;;) {
+			if (readfds != nullptr) {
+				*readfds = requested_read;
+			}
+			if (writefds != nullptr) {
+				*writefds = requested_write;
+			}
+			if (exceptfds != nullptr) {
+				*exceptfds = requested_except;
+			}
+			auto wait = std::chrono::microseconds(SOCKET_WAIT_SLICE_MS * 1000);
+			if (deadline) {
+				const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+				    *deadline - std::chrono::steady_clock::now());
+				wait = std::clamp(remaining, std::chrono::microseconds::zero(), wait);
+			}
+			timeval slice {};
+			slice.tv_sec     = static_cast<decltype(slice.tv_sec)>(wait.count() / 1000000);
+			slice.tv_usec    = static_cast<decltype(slice.tv_usec)>(wait.count() % 1000000);
+			const int result = ::select(nfds, readfds, writefds, exceptfds, &slice);
+			if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
+				return result;
+			}
+			DispatchGuestSignalsDuringWait();
 		}
 	}
 #endif
@@ -1916,10 +1973,27 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 				auto* current = GetEpollSlot(eid);
 				return current == nullptr || !current->registrations.empty();
 			};
-			if (timeout < 0) {
-				g_epoll_changed.wait(lock, ready);
-			} else {
-				g_epoll_changed.wait_for(lock, std::chrono::microseconds(timeout), ready);
+			// Wait in slices, running the queued guest signals between them with the lock released.
+			std::optional<std::chrono::steady_clock::time_point> deadline;
+			if (timeout > 0) {
+				deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout);
+			}
+			while (!ready()) {
+				auto slice = std::chrono::microseconds(SOCKET_WAIT_SLICE_MS * 1000);
+				if (deadline) {
+					const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+					    *deadline - std::chrono::steady_clock::now());
+					if (remaining.count() <= 0) {
+						break;
+					}
+					slice = std::min(remaining, slice);
+				}
+				if (g_epoll_changed.wait_for(lock, slice, ready)) {
+					break;
+				}
+				lock.unlock();
+				DispatchGuestSignalsDuringWait();
+				lock.lock();
 			}
 			slot = GetEpollSlot(eid);
 			if (slot == nullptr) {
@@ -2024,6 +2098,7 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 		if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
 			break;
 		}
+		DispatchGuestSignalsDuringWait();
 	}
 	if (result == 0) {
 		return 0;
