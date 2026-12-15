@@ -28,6 +28,14 @@ struct Parameter {
 	bool     flat            = false;
 };
 
+// gl_Layer or gl_ViewportIndex of the vertex shader: read at vertex_location by the TCS, passed
+// to the TES at control_location and written there as the built-in.
+struct ForwardedBuiltin {
+	uint32_t    vertex_location  = 0;
+	uint32_t    control_location = 0;
+	spv::BuiltIn builtin         = spv::BuiltInLayer;
+};
+
 std::vector<Parameter> GetParameters(const ShaderVertexInputInfo& vertex_info,
                                      const ShaderPixelInputInfo*  pixel_info) {
 	if (pixel_info == nullptr) {
@@ -60,8 +68,9 @@ std::vector<Parameter> GetParameters(const ShaderVertexInputInfo& vertex_info,
 
 class RectListEmitter {
 public:
-	RectListEmitter(const std::vector<Parameter>& parameters_, spv::ExecutionModel model)
-	    : parameters(parameters_) {
+	RectListEmitter(const std::vector<Parameter>& parameters_,
+	                const std::vector<ForwardedBuiltin>& builtins_, spv::ExecutionModel model)
+	    : parameters(parameters_), builtins(builtins_) {
 		builder.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
 
 		void_type       = builder.Type(spv::OpTypeVoid);
@@ -79,6 +88,10 @@ public:
 
 		ptr_input_vec4_float  = Pointer(spv::StorageClassInput, vec4_float_type);
 		ptr_output_vec4_float = Pointer(spv::StorageClassOutput, vec4_float_type);
+		if (!builtins.empty()) {
+			ptr_input_uint  = Pointer(spv::StorageClassInput, uint_type);
+			ptr_output_uint = Pointer(spv::StorageClassOutput, uint_type);
+		}
 		if (model == spv::ExecutionModelTessellationControl) {
 			bool_type        = builder.Type(spv::OpTypeBool);
 			vec2_bool_type   = builder.Type(spv::OpTypeVector, bool_type, 2u);
@@ -164,6 +177,11 @@ public:
 			           Load(vec4_float_type, Access(ptr_input_vec4_float, inputs[i], index)));
 			Store(Access(ptr_output_vec4_float, outputs[i], invocation), value);
 		}
+		// The layer and viewport are flat: every corner takes the first vertex's.
+		for (uint32_t i = 0; i < builtins.size(); i++) {
+			Store(Access(ptr_output_uint, builtin_outputs[i], invocation),
+			      Load(uint_type, Access(ptr_input_uint, builtin_inputs[i], Int(0))));
+		}
 
 		builder.AddFunction(spv::OpReturn);
 		builder.AddFunction(spv::OpFunctionEnd);
@@ -186,6 +204,10 @@ public:
 		for (uint32_t i = 0; i < parameters.size(); i++) {
 			Store(outputs[i],
 			      Load(vec4_float_type, Access(ptr_input_vec4_float, inputs[i], index)));
+		}
+		for (uint32_t i = 0; i < builtins.size(); i++) {
+			Store(builtin_outputs[i],
+			      Load(uint_type, Access(ptr_input_uint, builtin_inputs[i], index)));
 		}
 
 		builder.AddFunction(spv::OpReturn);
@@ -246,6 +268,13 @@ private:
 	void DefineEntry(spv::ExecutionModel model) {
 		builder.RequireCapability(spv::CapabilityShader);
 		builder.RequireCapability(spv::CapabilityTessellation);
+		if (model == spv::ExecutionModelTessellationEvaluation) {
+			for (const auto& forwarded: builtins) {
+				builder.RequireCapability(forwarded.builtin == spv::BuiltInLayer
+				                              ? spv::CapabilityShaderLayer
+				                              : spv::CapabilityShaderViewportIndex);
+			}
+		}
 		main = Result(spv::OpFunction, void_type, spv::FunctionControlMaskNone, function_type);
 		if (model == spv::ExecutionModelTessellationControl) {
 			builder.AddExecutionMode(main, spv::ExecutionModeOutputVertices, 4u);
@@ -286,6 +315,14 @@ private:
 			Decorate(inputs[i], spv::DecorationLocation, location);
 			locations[location] = inputs[i];
 		}
+
+		builtin_inputs.resize(builtins.size());
+		for (uint32_t i = 0; i < builtins.size(); i++) {
+			builtin_inputs[i] =
+			    AddInterface(spv::StorageClassInput, Array(uint_type, tess_control ? 3u : 4u));
+			Decorate(builtin_inputs[i], spv::DecorationLocation,
+			         tess_control ? builtins[i].vertex_location : builtins[i].control_location);
+		}
 	}
 
 	void DefineOutputs(spv::ExecutionModel model) {
@@ -308,6 +345,17 @@ private:
 			                          tess_control ? Array(vec4_float_type, 4u) : vec4_float_type);
 			Decorate(outputs[i], spv::DecorationLocation, parameters[i].output_location);
 		}
+
+		builtin_outputs.resize(builtins.size());
+		for (uint32_t i = 0; i < builtins.size(); i++) {
+			builtin_outputs[i] = AddInterface(spv::StorageClassOutput,
+			                                  tess_control ? Array(uint_type, 4u) : uint_type);
+			if (tess_control) {
+				Decorate(builtin_outputs[i], spv::DecorationLocation, builtins[i].control_location);
+			} else {
+				Decorate(builtin_outputs[i], spv::DecorationBuiltIn, builtins[i].builtin);
+			}
+		}
 	}
 
 	uint32_t Interpolate(uint32_t v0, uint32_t v1, uint32_t v2,
@@ -319,11 +367,16 @@ private:
 		              Result(spv::OpFAdd, vec4_float_type, p1, p2));
 	}
 
-	Builder                       builder {SpirvVersion15};
-	const std::vector<Parameter>& parameters;
-	std::vector<uint32_t>         interfaces;
-	std::vector<uint32_t>         inputs;
-	std::vector<uint32_t>         outputs;
+	Builder                              builder {SpirvVersion15};
+	const std::vector<Parameter>&        parameters;
+	const std::vector<ForwardedBuiltin>& builtins;
+	std::vector<uint32_t>                interfaces;
+	std::vector<uint32_t>                inputs;
+	std::vector<uint32_t>                outputs;
+	std::vector<uint32_t>                builtin_inputs;
+	std::vector<uint32_t>                builtin_outputs;
+	uint32_t                             ptr_input_uint  = 0;
+	uint32_t                             ptr_output_uint = 0;
 	uint32_t                      main                  = 0;
 	uint32_t                      void_type             = 0;
 	uint32_t                      bool_type             = 0;
@@ -348,13 +401,65 @@ private:
 	uint32_t                      invocation_id         = 0;
 };
 
+// The TCS hands the forwarded built-ins to the TES at the first locations the parameters leave
+// free; one that finds none is dropped, as every built-in was before.
+std::vector<ForwardedBuiltin> GetForwardedBuiltins(const ShaderVertexInputInfo&  vertex_info,
+                                                   const std::vector<Parameter>& parameters) {
+	std::vector<ForwardedBuiltin> builtins;
+	if (!vertex_info.rect_list_builtins || vertex_info.stage.program == nullptr) {
+		return builtins;
+	}
+	const auto vertex = GetRectListBuiltinLocations(vertex_info.stage.program->info);
+	uint32_t   used   = 0;
+	for (const auto& parameter: parameters) {
+		if (parameter.output_location < 32u) used |= 1u << parameter.output_location;
+	}
+	const auto add = [&](uint32_t vertex_location, spv::BuiltIn builtin) {
+		const auto free = static_cast<uint32_t>(std::countr_one(used));
+		if (vertex_location == UINT32_MAX || free >= 32u) return;
+		used |= 1u << free;
+		builtins.push_back({vertex_location, free, builtin});
+	};
+	add(vertex.layer, spv::BuiltInLayer);
+	add(vertex.viewport_index, spv::BuiltInViewportIndex);
+	return builtins;
+}
+
 } // namespace
+
+RectListBuiltinLocations GetRectListBuiltinLocations(const ShaderRecompiler::IR::ShaderInfo& info) {
+	using ShaderRecompiler::IR::StageOutputKind;
+	uint32_t used     = 0;
+	bool     layer    = false;
+	bool     viewport = false;
+	for (const auto& output: info.outputs) {
+		switch (output.kind) {
+			case StageOutputKind::Parameter:
+				if (output.location < 32u) used |= 1u << output.location;
+				break;
+			case StageOutputKind::Layer: layer = true; break;
+			case StageOutputKind::ViewportIndex: viewport = true; break;
+			default: break;
+		}
+	}
+	const auto take = [&]() {
+		const auto free = static_cast<uint32_t>(std::countr_one(used));
+		if (free >= 32u) return UINT32_MAX;
+		used |= 1u << free;
+		return free;
+	};
+	RectListBuiltinLocations result;
+	if (layer) result.layer = take();
+	if (viewport) result.viewport_index = take();
+	return result;
+}
 
 RectListShaders BuildRectListShaders(const ShaderVertexInputInfo& vertex_info,
                                      const ShaderPixelInputInfo*  pixel_info) {
 	const auto      parameters = GetParameters(vertex_info, pixel_info);
-	RectListEmitter control(parameters, spv::ExecutionModelTessellationControl);
-	RectListEmitter evaluation(parameters, spv::ExecutionModelTessellationEvaluation);
+	const auto      builtins   = GetForwardedBuiltins(vertex_info, parameters);
+	RectListEmitter control(parameters, builtins, spv::ExecutionModelTessellationControl);
+	RectListEmitter evaluation(parameters, builtins, spv::ExecutionModelTessellationEvaluation);
 	return {control.EmitControl(), evaluation.EmitEvaluation()};
 }
 

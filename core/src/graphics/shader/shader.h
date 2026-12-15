@@ -114,12 +114,15 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 	[[nodiscard]] constexpr uint32_t InputPrimitiveSize() const {
 		switch (static_cast<Prospero::PrimitiveType>(input_primitive)) {
 			case Prospero::PrimitiveType::kPointList: return 1u;
-			case Prospero::PrimitiveType::kLineList: return 2u;
+			case Prospero::PrimitiveType::kLineList:
+			case Prospero::PrimitiveType::kLineStrip: return 2u;
 			default: return 3u;
 		}
 	}
 	[[nodiscard]] constexpr uint32_t InputPrimitiveStep() const {
+		// Line strips advance one vertex per line, as AGC assembles them.
 		switch (static_cast<Prospero::PrimitiveType>(input_primitive)) {
+			case Prospero::PrimitiveType::kLineStrip:
 			case Prospero::PrimitiveType::kTriFan:
 			case Prospero::PrimitiveType::kTriStrip: return 1u;
 			default: return InputPrimitiveSize();
@@ -197,6 +200,9 @@ struct ShaderVertexInputInfo {
 	uint32_t                pa_cl_vs_out_cntl    = 0;
 	// PA_CL_CLIP_CNTL.UCP_ENA; set only on the last pre-rasterization stage.
 	uint32_t                user_clip_planes     = 0;
+	// A rect-list draw: the generated TCS/TES (rectListShader.cpp) read gl_Layer and
+	// gl_ViewportIndex from the vertex shader at free locations and write the built-ins themselves.
+	bool                    rect_list_builtins   = false;
 	ShaderClipSpaceTransform clip_space;
 	ShaderMeshInputInfo      mesh;
 	ShaderTessellationInputInfo tess;

@@ -638,8 +638,9 @@ constexpr Vop1SdwaRule VOP1_SDWA_RULES[] = {
     {Opcode::V_CVT_F32_F16, SdwaSelWords() | SdwaSelFull(), 0, 0, true},
     {Opcode::V_CVT_F16_F32, SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), SdwaSelWords(),
      SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), true},
-    {Opcode::V_CVT_F16_U16, SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), SdwaSelWords(),
-     SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), false},
+    // Byte destinations take the low byte of the f16 result (Write16Bits -> WriteRawU32).
+    {Opcode::V_CVT_F16_U16, SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(),
+     SdwaSelBytes() | SdwaSelWords(), SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), false},
     {Opcode::V_CVT_U16_F16, SdwaSelWords() | SdwaSelFull(), SdwaSelWords(),
      SdwaSelWords() | SdwaSelFull(), true},
     {Opcode::V_CVT_F16_I16, SdwaSelBytes() | SdwaSelWords() | SdwaSelFull(), SdwaSelWords(),
@@ -1217,6 +1218,39 @@ void DecodeVop2Sdwa(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	FinalizeVop2Instruction(code, word_index, inst);
 }
 
+// RDNA2 applies the DPP lane selection of these reversed integer forms to vsrc1, not to src0
+// (measured on gfx1036 by AnyPS5; LLVM's SIInstrInfo::isSrc1DPPRevOpcode lists the same set).
+// v_subrev_f32 and v_subrev_f16 select src0, as the ISA describes.
+bool SelectsDppSource1(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_SUBREV_NC_U32:
+		case Opcode::V_SUBREV_CO_CI_U32:
+		case Opcode::V_LSHLREV_B32:
+		case Opcode::V_LSHRREV_B32:
+		case Opcode::V_ASHRREV_I32: return true;
+		default: return false;
+	}
+}
+
+// Moves the lane selection only; source negate/absolute stay where the encoding put them.
+void MoveDppSelection(Operand& from, Operand& to) {
+	to.dpp                  = from.dpp;
+	to.dpp8                 = from.dpp8;
+	to.dpp_ctrl             = from.dpp_ctrl;
+	to.dpp_row_mask         = from.dpp_row_mask;
+	to.dpp_bank_mask        = from.dpp_bank_mask;
+	to.dpp_fetch_inactive   = from.dpp_fetch_inactive;
+	to.dpp_bound_ctrl       = from.dpp_bound_ctrl;
+	const Operand plain {};
+	from.dpp                = plain.dpp;
+	from.dpp8               = plain.dpp8;
+	from.dpp_ctrl           = plain.dpp_ctrl;
+	from.dpp_row_mask       = plain.dpp_row_mask;
+	from.dpp_bank_mask      = plain.dpp_bank_mask;
+	from.dpp_fetch_inactive = plain.dpp_fetch_inactive;
+	from.dpp_bound_ctrl     = plain.dpp_bound_ctrl;
+}
+
 void DecodeVop2Dpp(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index,
                    uint32_t opcode, uint32_t vdst, uint32_t vsrc1, Instruction& inst) {
 	const auto modifier = code[word_index + 1u];
@@ -1230,6 +1264,9 @@ void DecodeVop2Dpp(uint32_t pc, std::span<const uint32_t> code, uint32_t word_in
 	if (!inst.src0.dpp8) {
 		inst.src1.negate   = ((modifier >> 22u) & 0x1u) != 0u;
 		inst.src1.absolute = ((modifier >> 23u) & 0x1u) != 0u;
+	}
+	if (SelectsDppSource1(inst.opcode)) {
+		MoveDppSelection(inst.src0, inst.src1);
 	}
 	const bool packed_fmac = inst.opcode == Opcode::V_PK_FMAC_F16;
 	if (packed_fmac) {
@@ -1569,10 +1606,42 @@ bool SupportsNativeVop3Clamp(Opcode opcode) {
 	       opcode == Opcode::V_MUL_HI_I32_I24 || opcode == Opcode::V_MUL_HI_U32_U24;
 }
 
+// Clamp bits that do not change the integer result on RDNA2 (measured on gfx1036 by AnyPS5 over
+// 1024 inputs per form). V_CVT_I16_F16 is absent: its clamp is already handled natively.
+bool IgnoresVop3Clamp(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_CVT_FLR_I32_F32:
+		case Opcode::V_CVT_RPI_I32_F32:
+		case Opcode::V_FREXP_EXP_I32_F32:
+		case Opcode::V_CVT_PKNORM_I16_F32:
+		case Opcode::V_CVT_PKNORM_U16_F32: return true;
+		default: return false;
+	}
+}
+
+// Output multipliers (mul:2, mul:4, div:2) that do not change the integer result on RDNA2.
+bool IgnoresVop3OutputMultiplier(Opcode opcode) {
+	switch (opcode) {
+		case Opcode::V_CVT_I32_F32:
+		case Opcode::V_CVT_U32_F32:
+		case Opcode::V_CVT_I16_F16:
+		case Opcode::V_CVT_U16_F16: return true;
+		default: return false;
+	}
+}
+
 bool HasUnsupportedNativeVop3Modifiers(Opcode opcode, bool permlane, bool mad_mix,
                                        bool carry_in_out, bool scalar_dst, uint32_t abs,
                                        uint32_t op_sel, uint32_t clamp, uint32_t omod,
                                        uint32_t neg) {
+	// The decoder stores clamp and omod only for opcodes with native support, so treating these
+	// bits as absent leaves the translation unchanged.
+	if (IgnoresVop3Clamp(opcode)) {
+		clamp = 0u;
+	}
+	if (IgnoresVop3OutputMultiplier(opcode)) {
+		omod = 0u;
+	}
 	const bool source_modifiers = SupportsNativeVop3SourceModifiers(opcode);
 	const bool result_modifiers = SupportsNativeVop3ResultModifiers(opcode);
 	const bool clamp_modifier   = SupportsNativeVop3Clamp(opcode);

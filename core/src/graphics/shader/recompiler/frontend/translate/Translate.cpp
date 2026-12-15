@@ -94,6 +94,10 @@ Decoder::Operand Translator::OffsetOperand(const Decoder::Operand& operand, uint
 
 Decoder::Operand Translator::ScalarDestinationOperand(const Decoder::Operand& operand,
                                                       uint32_t                offset) {
+	// SDATA = NULL (125) discards the loaded data (RDNA 2 ISA 3.6.4); WriteOperand drops Null.
+	if (operand.kind == Decoder::OperandKind::Null) {
+		return operand;
+	}
 	uint32_t code = 0;
 	switch (operand.kind) {
 		case Decoder::OperandKind::Sgpr: code = operand.reg; break;

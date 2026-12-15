@@ -24,8 +24,14 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool intege
 
 	const bool       force_linear =
 	    Common::DebugFlags::Enabled(Common::DebugFlags::ForceLinearFilter);
+	// Clamp mode 4 (CLAMP_HALF_BORDER) with point filtering reads the last texel past the edge
+	// (AnyPS5's RDNA2 measurements); only a bilinear sample reaches the border.
+	static Common::DebugFlags::CachedValue half_border_point_edge(
+	    "debug.capy.half_border_point_edge", 1);
+	const bool       point_half_border_edge = half_border_point_edge.Get() != 0;
 	const SamplerKey key {r.fields[0], r.fields[1], r.fields[2], r.fields[3],
-	                     static_cast<uint32_t>(integer_border) | (force_linear ? 2u : 0u)};
+	                     static_cast<uint32_t>(integer_border) | (force_linear ? 2u : 0u) |
+	                         (point_half_border_edge ? 4u : 0u)};
 	if (auto iter = m_samplers.find(key); iter != m_samplers.end()) {
 		return iter->second;
 	}
@@ -79,7 +85,10 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool intege
 
 	vk::SamplerCreateInfo sampler_info {};
 
-	auto to_vk_address_mode = [](uint8_t clamp) {
+	const bool point_filtered =
+	    !force_linear && to_vk_filter(mag_filter) == vk::Filter::eNearest &&
+	    to_vk_filter(min_filter) == vk::Filter::eNearest;
+	auto to_vk_address_mode = [&](uint8_t clamp) {
 		switch (static_cast<Prospero::SamplerClampMode>(clamp)) {
 			case Prospero::SamplerClampMode::kWrap: return vk::SamplerAddressMode::eRepeat;
 			case Prospero::SamplerClampMode::kMirror:
@@ -89,7 +98,8 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool intege
 			case Prospero::SamplerClampMode::kMirrorOnceLastTexel:
 				return vk::SamplerAddressMode::eMirrorClampToEdge;
 			case Prospero::SamplerClampMode::kClampHalfBorder:
-				return vk::SamplerAddressMode::eClampToBorder;
+				return point_half_border_edge && point_filtered ? vk::SamplerAddressMode::eClampToEdge
+				                                                : vk::SamplerAddressMode::eClampToBorder;
 			case Prospero::SamplerClampMode::kMirrorOnceHalfBorder:
 				return vk::SamplerAddressMode::eMirrorClampToEdge;
 			case Prospero::SamplerClampMode::kClampBorder:
