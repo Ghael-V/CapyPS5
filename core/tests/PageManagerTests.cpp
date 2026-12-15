@@ -6,6 +6,7 @@
 #include "graphics/host_gpu/pageManager.h"
 
 #include <barrier>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+// PageManager registers a hook with the kernel's memory manager, which these tests leave out.
+namespace Libs::LibKernel::Memory {
+void SetGuestProtectionHook(void (*)(void*, uint64_t, uint64_t, Common::VirtualMemory::Mode), void*) {}
+} // namespace Libs::LibKernel::Memory
 
 namespace {
 
@@ -228,6 +234,11 @@ uint8_t *Allocate(uint64_t size, uint32_t protection = PAGE_READWRITE,
   void *raw = ::mmap(reinterpret_cast<void *>(test_address), size,
                      ToHostProt(protection),
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (raw != reinterpret_cast<void *>(test_address)) {
+    std::fprintf(stderr, "mmap(0x%llx, 0x%llx) returned %p: %s\n",
+                 static_cast<unsigned long long>(test_address),
+                 static_cast<unsigned long long>(size), raw, std::strerror(errno));
+  }
   Check(raw == reinterpret_cast<void *>(test_address), "fixed low mmap failed");
   auto *memory = static_cast<uint8_t *>(raw);
   AllocationSizes()[raw] = static_cast<size_t>(size);
@@ -697,12 +708,33 @@ bool ProtectGuestHostMemory(uint64_t vaddr, uint64_t size,
 
 } // namespace Libs::LibKernel::Memory
 
+// Some hosts have too small an address space for the extended range (Android kernels often use
+// 39-bit addresses, which end at 512 GiB).
+bool HostCanMapAt(uint64_t address) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
+  (void)address;
+  return true;
+#else
+  void *probe = ::mmap(reinterpret_cast<void *>(address), 0x10000, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (probe == MAP_FAILED) {
+    return false;
+  }
+  ::munmap(probe, 0x10000);
+  return probe == reinterpret_cast<void *>(address);
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc == 3 && std::strcmp(argv[1], "--death") == 0) {
     RunDeathCase(argv[2]);
   }
   TestWatchAndUnwatch();
-  TestWatchAndUnwatch(Libs::LibKernel::Memory::kExtendedMemoryBase);
+  if (HostCanMapAt(Libs::LibKernel::Memory::kExtendedMemoryBase)) {
+    TestWatchAndUnwatch(Libs::LibKernel::Memory::kExtendedMemoryBase);
+  } else {
+    std::puts("PageManagerTests: extended memory case skipped, the host cannot map that address");
+  }
   TestSharedWatcherCounts();
   TestCrossRegionRange();
   TestBatchedWatcherRanges();
