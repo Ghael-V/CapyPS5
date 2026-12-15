@@ -27,6 +27,15 @@ int KYTY_SYSV_ABI AcmBatchStartBuffers(AcmContextId context, uint32_t batch_info
                                        const AcmBatchInfo* const batch_info[],
                                        AcmBatchError* batch_error, AcmBatchId* batch);
 int KYTY_SYSV_ABI AcmBatchWait(AcmContextId context, AcmBatchId batch, uint32_t timeout);
+int KYTY_SYSV_ABI AcmBatchInitialize(void* buffer, size_t buffer_size, AcmBatchInfo* batch_info);
+int KYTY_SYSV_ABI AcmBatchInitializeLite(void* buffer, size_t buffer_size, AcmBatchInfo* batch_info);
+int KYTY_SYSV_ABI AcmBatchStart(AcmContextId context, const AcmBatchInfo* batch_info,
+                                AcmBatchError* batch_error, AcmBatchId* batch);
+int KYTY_SYSV_ABI AcmBatchStartMultiple(AcmContextId context, uint32_t batch_info_count,
+                                        const AcmBatchInfo* const batch_info[],
+                                        AcmBatchError* batch_error, AcmBatchId* batch);
+int KYTY_SYSV_ABI AcmBatchProcess(AcmContextId context, const AcmBatchInfo* batch_info,
+                                  AcmBatchError* batch_error);
 int KYTY_SYSV_ABI AcmBatchJobNotification(AcmBatchInfo* batch_info);
 int KYTY_SYSV_ABI AcmBatchJobPriority(AcmBatchInfo* batch_info, uint32_t priority);
 int KYTY_SYSV_ABI AcmConvReverbSharedInput(AcmBatchInfo* batch_info, uint32_t block_count, void* in,

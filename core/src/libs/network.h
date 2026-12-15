@@ -160,6 +160,7 @@ int KYTY_SYSV_ABI HttpAbortRequest(int request_id);
 int KYTY_SYSV_ABI HttpWaitRequest(HttpEpollHandle eh, HttpNBEvent* nbev, int maxevents,
                                   int timeout);
 int KYTY_SYSV_ABI HttpGetStatusCode(int request_id, int* status_code);
+int KYTY_SYSV_ABI HttpReadData(int request_id, void* data, size_t size);
 int KYTY_SYSV_ABI HttpGetAllResponseHeaders(int request_id, char** header, size_t* header_size);
 int KYTY_SYSV_ABI HttpGetResponseContentLength(int request_id, int* result,
                                                uint64_t* content_length);
@@ -181,6 +182,12 @@ int KYTY_SYSV_ABI HttpSetChunkedTransferEnabled(int id, int is_enabled);
 int KYTY_SYSV_ABI HttpsLoadCert(int http_ctx_id, int ca_cert_num, const void** ca_list,
                                 const void* cert, const void* priv_key);
 int KYTY_SYSV_ABI HttpsUnloadCert(int http_ctx_id);
+struct HttpsCaList {
+	void** ca_certs;
+	int    ca_num;
+};
+int KYTY_SYSV_ABI HttpsGetCaList(int http_ctx_id, HttpsCaList* ca_list);
+int KYTY_SYSV_ABI HttpsFreeCaList(int http_ctx_id, HttpsCaList* ca_list);
 int KYTY_SYSV_ABI HttpsGetSslError(int request_id, int32_t* err_num, uint32_t* detail);
 int KYTY_SYSV_ABI HttpGetLastErrno(int request_id, int* err_num);
 

@@ -961,6 +961,13 @@ static void GetDynLibs(Elf64* elf, T* out, const char* names, Elf64_Sxword tag) 
 	}
 }
 
+// `debug.capy.tls_import_relocs 0`: DTPMOD64 always names the relocated module and the
+// DTPOFF64/TPOFF64 relocations stop the emulator, as before.
+static bool TlsImportRelocsEnabled() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.tls_import_relocs", 1);
+	return enabled.Get() != 0;
+}
+
 static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -1018,13 +1025,66 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 			ret.value    = ret.base_vaddr + addend;
 			ret.resolved = true;
 			break;
-		case R_X86_64_DTPMOD64:
-			ret.value    = reinterpret_cast<uint64_t>(program);
+		case R_X86_64_DTPMOD64: {
+			// The module id is the Program behind the TLS block (see tls_get_addr). Against a
+			// named undefined symbol it is the module that exports it, as FreeBSD's rtld does.
+			Program* provider = program;
+			if (TlsImportRelocsEnabled() && symbol != 0) {
+				const auto& sym = symbols[symbol];
+				if (sym.st_shndx == SHN_UNDEF && sym.st_name != 0 &&
+				    (sym.GetBind() == STB_GLOBAL || sym.GetBind() == STB_WEAK)) {
+					uint64_t offset = 0;
+					if (!program->rt->ResolveTls(names + sym.st_name, program, &provider, &offset)) {
+						LOGF("Relocate: TLS import %s not found, using the module's own block\n",
+						     names + sym.st_name);
+						provider = program;
+					}
+				}
+			}
+			ret.value    = reinterpret_cast<uint64_t>(provider);
 			ret.resolved = true;
 			ret.type     = SymbolType::TlsModule;
 			ret.bind     = BindType::Local;
-			ret.dbg_name = Common::PathToString(program->file_name);
-			break;
+			ret.dbg_name = Common::PathToString(provider->file_name);
+		} break;
+		case R_X86_64_DTPOFF64:
+		case R_X86_64_TPOFF64: {
+			// Adapted from AnyPS5 e104c894dd and 3ea06c72aa (AnyPS5 contributors).
+			if (!TlsImportRelocsEnabled()) {
+				EXIT("unknown type: %d\n", (int)type);
+			}
+			const auto& sym      = symbols[symbol];
+			const bool  imported = symbol != 0 && sym.st_shndx == SHN_UNDEF;
+			uint64_t    offset   = sym.st_value;
+			if (imported) {
+				Program* provider = nullptr;
+				if (sym.st_name == 0 ||
+				    !program->rt->ResolveTls(names + sym.st_name, program, &provider, &offset)) {
+					EXIT("TLS relocation %d against unknown import %s in %s\n", (int)type,
+					     sym.st_name != 0 ? names + sym.st_name : "<unnamed>",
+					     Common::PathToString(program->file_name).c_str());
+				}
+				// A static TLS offset into another module's block: the blocks are not laid out
+				// next to the main one here.
+				EXIT_IF(type == R_X86_64_TPOFF64 && provider != program);
+			}
+			if (type == R_X86_64_DTPOFF64) {
+				// Offset of the variable in its module's TLS block.
+				ret.value = offset + addend;
+			} else {
+				// Offset from the thread pointer: only the main executable's block sits right
+				// below its TCB (TlsMainGetAddr).
+				if (program->elf == nullptr || program->elf->IsShared()) {
+					EXIT("TPOFF64 relocation in a shared module: %s\n",
+					     Common::PathToString(program->file_name).c_str());
+				}
+				ret.value = offset + addend - program->tls.tcb_offset;
+			}
+			ret.resolved = true;
+			ret.type     = SymbolType::Tls;
+			ret.bind     = BindType::Local;
+			ret.name     = sym.st_name != 0 ? names + sym.st_name : "";
+		} break;
 		default: EXIT("unknown type: %d\n", (int)type);
 	}
 
@@ -1591,6 +1651,51 @@ void RuntimeLinker::Clear() {
 	m_symbols.reset();
 }
 
+bool RuntimeLinker::ResolveTls(const std::string& name, Program* program, Program** provider,
+                               uint64_t* offset) {
+	EXIT_IF(program == nullptr || provider == nullptr || offset == nullptr);
+
+	Common::LockGuard lock(m_mutex);
+
+	auto ids = Common::Split(name, '#');
+	if (ids.size() != 3) {
+		return false;
+	}
+	const LibraryId* l = FindLibrary(*program, ids.at(1));
+	const ModuleId*  m = FindModule(*program, ids.at(2));
+	if (l == nullptr || m == nullptr) {
+		return false;
+	}
+	SymbolResolve sr {};
+	sr.name                 = ids.at(0);
+	sr.library              = l->name;
+	sr.library_version      = l->version;
+	sr.module               = m->name;
+	sr.module_version_major = m->version_major;
+	sr.module_version_minor = m->version_minor;
+	sr.type                 = SymbolType::Tls;
+
+	for (auto* p: m_programs) {
+		if (p == nullptr || p->tls_export_symbols == nullptr) {
+			continue;
+		}
+		const auto& libs    = p->dynamic_info->export_libs;
+		const auto& modules = p->dynamic_info->export_modules;
+		if (std::find(libs.begin(), libs.end(), *l) == libs.end() ||
+		    std::find(modules.begin(), modules.end(), *m) == modules.end()) {
+			continue;
+		}
+		if (const auto* rec = p->tls_export_symbols->Find(sr); rec != nullptr) {
+			*provider = p;
+			*offset   = rec->vaddr;
+			LOGF("Link: TLS import %s -> %s+0x%" PRIx64 "\n", name.c_str(),
+			     Common::PathToString(p->file_name).c_str(), rec->vaddr);
+			return true;
+		}
+	}
+	return false;
+}
+
 void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* program,
                             SymbolRecord* out_info, bool* bind_self) {
 	KYTY_PROFILER_FUNCTION();
@@ -1609,11 +1714,12 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 		const LibraryId* l = FindLibrary(*program, ids.at(1));
 		const ModuleId*  m = FindModule(*program, ids.at(2));
 
-		auto resolve_by_nid = [this, type](const std::string& nid, SymbolRecord* out) -> bool {
-			EXIT_IF(out == nullptr);
-
+		// `library` (as SymbolDatabase::LibraryOfName gives it) restricts the search to exports of
+		// that library, under any version or module; nullptr searches every library.
+		auto find_by_nid = [this, type](const std::string& nid, const std::string* library,
+		                                SymbolRecord* out) -> bool {
 			if (m_symbols != nullptr) {
-				if (const auto* rec = m_symbols->FindByNid(nid, type); rec != nullptr) {
+				if (const auto* rec = m_symbols->FindByNid(nid, type, 0, library); rec != nullptr) {
 					*out = *rec;
 					return true;
 				}
@@ -1621,7 +1727,8 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 
 			for (auto* p: m_programs) {
 				if (p != nullptr && p->export_symbols != nullptr) {
-					if (const auto* rec = p->export_symbols->FindByNid(nid, type); rec != nullptr) {
+					if (const auto* rec = p->export_symbols->FindByNid(nid, type, 0, library);
+					    rec != nullptr) {
 						*out = *rec;
 						return true;
 					}
@@ -1629,6 +1736,42 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 			}
 
 			return false;
+		};
+
+		// An export of the same library (other version or module) is preferred. A match in another
+		// library can have another ABI behind the same mangled name (libSceJson v1 imports would
+		// land in the libSceJson2 HLE), so each one is logged, and
+		// `debug.capy.nid_fallback_cross_lib 0` refuses them. The default keeps the cross-library
+		// fallback, which titles may rely on today. Prompted by AnyPS5 e3bf64c8da.
+		auto resolve_by_nid = [&find_by_nid](const std::string& nid, const std::string* library,
+		                                     SymbolRecord* out) -> bool {
+			EXIT_IF(out == nullptr);
+
+			if (library == nullptr) {
+				return find_by_nid(nid, nullptr, out);
+			}
+			if (find_by_nid(nid, library, out)) {
+				return true;
+			}
+			SymbolRecord other {};
+			if (!find_by_nid(nid, nullptr, &other)) {
+				return false;
+			}
+			static Common::DebugFlags::CachedValue cross_lib("debug.capy.nid_fallback_cross_lib", 1);
+			const bool allowed = cross_lib.Get() != 0;
+			LOGF_COLOR(Log::Color::Yellow, "PS5 NID fallback across libraries (%s): %s from %s -> %s\n",
+			           allowed ? "bound" : "refused", nid.c_str(), library->c_str(), other.name.c_str());
+#if defined(__ANDROID__)
+			__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Link",
+			                    "NID fallback across libraries (%s): %s from %s -> %s",
+			                    allowed ? "bound" : "refused", nid.c_str(), library->c_str(),
+			                    other.name.c_str());
+#endif
+			if (!allowed) {
+				return false;
+			}
+			*out = other;
+			return true;
 		};
 
 		if (l != nullptr && m != nullptr) {
@@ -1669,18 +1812,47 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 			const auto* main_program  = m_programs.empty() ? nullptr : m_programs.front();
 			const bool  modules_first = main_program != nullptr && main_program->elf != nullptr &&
 			                           !main_program->elf->IsNextGen();
-			if (modules_first) {
-				rec = find_in_programs();
-			}
-			if (rec == nullptr && m_symbols != nullptr) {
-				rec = m_symbols->Find(sr);
-			}
-			if (rec == nullptr && !modules_first) {
-				rec = find_in_programs();
+			const auto find_exact = [&]() -> const SymbolRecord* {
+				const SymbolRecord* found = nullptr;
+				if (modules_first) {
+					found = find_in_programs();
+				}
+				if (found == nullptr && m_symbols != nullptr) {
+					found = m_symbols->Find(sr);
+				}
+				if (found == nullptr && !modules_first) {
+					found = find_in_programs();
+				}
+				return found;
+			};
+			rec = find_exact();
+
+			// An export and its import can disagree on the symbol type (an untyped export of a
+			// game's own module, a typed import of an HLE function): any non-TLS type satisfies
+			// another. `debug.capy.link_loose_exports 0` keeps the exact match only.
+			// Adapted from AnyPS5 7e5700d2e3 (AnyPS5 contributors).
+			static Common::DebugFlags::CachedValue loose_exports("debug.capy.link_loose_exports", 1);
+			if (rec == nullptr && loose_exports.Get() != 0 &&
+			    (type == SymbolType::Func || type == SymbolType::Object || type == SymbolType::NoType)) {
+				for (const auto other: {SymbolType::Func, SymbolType::Object, SymbolType::NoType}) {
+					if (other == type) {
+						continue;
+					}
+					sr.type = other;
+					rec     = find_exact();
+					if (rec != nullptr) {
+						LOGF("Link: %s (%s) bound to the %s export %s\n", name.c_str(),
+						     std::string(magic_enum::enum_name(type)).c_str(),
+						     std::string(magic_enum::enum_name(other)).c_str(), rec->name.c_str());
+						break;
+					}
+				}
+				sr.type = type;
 			}
 
 			if (rec == nullptr) {
-				if (resolve_by_nid(sr.name, out_info)) {
+				const auto import_library = SymbolDatabase::LibraryOfName(SymbolDatabase::GenerateName(sr));
+				if (resolve_by_nid(sr.name, &import_library, out_info)) {
 					LOGF("PS5 NID fallback: %s -> %s\n", sr.name.c_str(), out_info->name.c_str());
 					return;
 				}
@@ -1717,7 +1889,7 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 #endif
 			}
 		} else {
-			if (resolve_by_nid(ids.at(0), out_info)) {
+			if (resolve_by_nid(ids.at(0), nullptr, out_info)) {
 				LOGF("PS5 NID fallback: %s -> %s (missing lib/module metadata)\n",
 				     ids.at(0).c_str(), out_info->name.c_str());
 				return;
@@ -2453,6 +2625,18 @@ const LibraryId* RuntimeLinker::FindLibrary(const Program& program, const std::s
 	return nullptr;
 }
 
+// A symbol the module defines. Code linked at offset 0 (PS4 libc.prx, game-own modules) has an
+// export at st_value 0, which the value alone took for an import; the section index tells them
+// apart. `debug.capy.link_loose_exports 0` goes back to the value test.
+// Adapted from AnyPS5 dbfb4d1190 (AnyPS5 contributors).
+static bool IsDefinedSymbol(const Elf64_Sym& sym) {
+	static Common::DebugFlags::CachedValue loose_exports("debug.capy.link_loose_exports", 1);
+	if (sym.st_value != 0) {
+		return true;
+	}
+	return loose_exports.Get() != 0 && sym.st_shndx != SHN_UNDEF;
+}
+
 void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2460,8 +2644,9 @@ void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 	EXIT_IF(program->export_symbols != nullptr);
 	EXIT_IF(program->import_symbols != nullptr);
 
-	program->export_symbols = std::make_unique<SymbolDatabase>();
-	program->import_symbols = std::make_unique<SymbolDatabase>();
+	program->export_symbols     = std::make_unique<SymbolDatabase>();
+	program->import_symbols     = std::make_unique<SymbolDatabase>();
+	program->tls_export_symbols = std::make_unique<SymbolDatabase>();
 
 	auto syms = [](Program* program, SymbolDatabase* symbols, bool is_export) {
 		if (program->dynamic_info->symbol_table == nullptr ||
@@ -2483,9 +2668,23 @@ void RuntimeLinker::CreateSymbolDatabase(Program* program) {
 				const auto* l = FindLibrary(*program, ids.at(1));
 				const auto* m = FindModule(*program, ids.at(2));
 
+				// TLS exports, with their offset in the module's TLS block (which may be 0).
+				if (is_export && l != nullptr && m != nullptr && type == STT_TLS &&
+				    (bind == STB_GLOBAL || bind == STB_WEAK) && sym->st_shndx != SHN_UNDEF &&
+				    TlsImportRelocsEnabled()) {
+					SymbolResolve sr {};
+					sr.name                 = ids.at(0);
+					sr.library              = l->name;
+					sr.library_version      = l->version;
+					sr.module               = m->name;
+					sr.module_version_major = m->version_major;
+					sr.module_version_minor = m->version_minor;
+					sr.type                 = SymbolType::Tls;
+					program->tls_export_symbols->Add(sr, sym->st_value);
+				}
 				if (l != nullptr && m != nullptr && (bind == STB_GLOBAL || bind == STB_WEAK) &&
 				    (type == STT_FUNC || type == STT_OBJECT || type == STT_NOTYPE) &&
-				    is_export == (sym->st_value != 0)) {
+				    is_export == IsDefinedSymbol(*sym)) {
 					SymbolResolve sr {};
 					sr.name                 = ids.at(0);
 					sr.library              = l->name;

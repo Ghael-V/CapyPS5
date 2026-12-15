@@ -20,6 +20,7 @@ enum class SymbolType {
 	Object,
 	TlsModule,
 	NoType,
+	Tls,
 };
 
 struct SymbolRecord {
@@ -47,8 +48,10 @@ public:
 	void Add(const SymbolResolve& s, uint64_t vaddr, const std::string& dbg_name);
 
 	[[nodiscard]] const SymbolRecord* Find(const SymbolResolve& s) const;
+	// `library`, when given, keeps only the records of that library (as LibraryOfName gives it).
 	[[nodiscard]] const SymbolRecord* FindByNid(const std::string& nid, SymbolType type,
-	                                              uint64_t vaddr = 0) const;
+	                                              uint64_t vaddr = 0,
+	                                              const std::string* library = nullptr) const;
 	[[nodiscard]] const SymbolRecord* FindByName(const std::string& name, SymbolType type) const;
 
 	void DbgDump(const std::string& folder, const std::string& file_name);
@@ -56,6 +59,8 @@ public:
 	KYTY_CLASS_NO_COPY(SymbolDatabase);
 
 	static std::string GenerateName(const SymbolResolve& s);
+	// The library part of a record name: "Json2" for "nid[Json2_v1][Json2_v1.1][Func]".
+	static std::string LibraryOfName(const std::string& record_name);
 
 private:
 	std::vector<SymbolRecord>               m_symbols;

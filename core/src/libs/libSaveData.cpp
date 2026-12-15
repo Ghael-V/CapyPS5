@@ -564,6 +564,19 @@ int KYTY_SYSV_ABI SaveDataInitialize3(const void* /*init*/) {
 	return OK;
 }
 
+// Whether any save data directory is mounted. Without it the default stub returned 0 and left
+// the result unset. Adapted from AnyPS5 a18a1d29b7 and f164ff19d1 (AnyPS5 contributors).
+int KYTY_SYSV_ABI SaveDataIsMounted(int /*unknown*/, uint32_t* result) {
+	PRINT_NAME();
+
+	if (result == nullptr) {
+		return SAVE_DATA_ERROR_PARAMETER;
+	}
+	Common::LockGuard lock(g_mount_mutex);
+	*result = g_mount_slots.Empty() ? 0 : 1;
+	return OK;
+}
+
 int KYTY_SYSV_ABI SaveDataTerminate() {
 	PRINT_NAME();
 
@@ -1493,6 +1506,7 @@ LIB_DEFINE(InitSaveDataNative_1) {
 	LIB_FUNC("cGjO3wM3V28", ::Libs::SaveData::SaveDataLoadIcon);
 	LIB_FUNC("X4MYzukPc3g", ::Libs::SaveData::SaveDataDirNameSearch);
 	LIB_FUNC("yKDy8S5yLA0", ::Libs::SaveData::SaveDataTerminate);
+	LIB_FUNC("ieP6jP138Qo", ::Libs::SaveData::SaveDataIsMounted);
 }
 
 } // namespace LibSaveDataNative
@@ -1529,6 +1543,7 @@ LIB_DEFINE(InitSaveData_1) {
 	LIB_FUNC("cGjO3wM3V28", SaveData::SaveDataLoadIcon);
 	LIB_FUNC("X4MYzukPc3g", SaveData::SaveDataDirNameSearch);
 	LIB_FUNC("yKDy8S5yLA0", SaveData::SaveDataTerminate);
+	LIB_FUNC("ieP6jP138Qo", SaveData::SaveDataIsMounted);
 
 	LibSaveDataNative::InitSaveDataNative_1(s);
 }

@@ -1636,6 +1636,124 @@ int KYTY_SYSV_ABI FontSetupRenderEffectWeight(FontHandle font_handle, float weig
 	return OK;
 }
 
+// Getters for the values the setters above store; only the setters were exported, so the
+// default stub left the outputs uninitialised. Prompted by AnyPS5 62a68a5f7d (AnyPS5 contributors).
+static FontState* FontStateForGetter(FontHandle font_handle) {
+	return static_cast<FontState*>(font_handle);
+}
+
+int KYTY_SYSV_ABI FontGetScalePixel(FontHandle font_handle, float* w, float* h) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (w == nullptr && h == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	if (w != nullptr) {
+		*w = font->scale_w;
+	}
+	if (h != nullptr) {
+		*h = font->scale_h;
+	}
+	return OK;
+}
+
+int KYTY_SYSV_ABI FontGetEffectSlant(FontHandle font_handle, float* slant_ratio) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (slant_ratio == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	*slant_ratio = font->effect_slant;
+	return OK;
+}
+
+int KYTY_SYSV_ABI FontGetEffectWeight(FontHandle font_handle, float* weight_x_scale,
+                                      float* weight_y_scale, uint32_t* mode) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (weight_x_scale == nullptr && weight_y_scale == nullptr && mode == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	if (weight_x_scale != nullptr) {
+		*weight_x_scale = font->effect_weight_x;
+	}
+	if (weight_y_scale != nullptr) {
+		*weight_y_scale = font->effect_weight_y;
+	}
+	if (mode != nullptr) {
+		*mode = font->effect_weight_mode;
+	}
+	return OK;
+}
+
+int KYTY_SYSV_ABI FontGetRenderScalePixel(FontHandle font_handle, float* w, float* h) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (w == nullptr && h == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	if (w != nullptr) {
+		*w = font->render_scale_w;
+	}
+	if (h != nullptr) {
+		*h = font->render_scale_h;
+	}
+	return OK;
+}
+
+int KYTY_SYSV_ABI FontGetRenderEffectSlant(FontHandle font_handle, float* slant_ratio) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (slant_ratio == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	*slant_ratio = font->render_effect_slant;
+	return OK;
+}
+
+int KYTY_SYSV_ABI FontGetRenderEffectWeight(FontHandle font_handle, float* weight_x_scale,
+                                            float* weight_y_scale, uint32_t* mode) {
+	PRINT_NAME();
+
+	auto* font = FontStateForGetter(font_handle);
+	if (font == nullptr) {
+		return FONT_ERROR_INVALID_FONT_HANDLE;
+	}
+	if (weight_x_scale == nullptr && weight_y_scale == nullptr && mode == nullptr) {
+		return FONT_ERROR_INVALID_PARAMETER;
+	}
+	if (weight_x_scale != nullptr) {
+		*weight_x_scale = font->render_effect_weight_x;
+	}
+	if (weight_y_scale != nullptr) {
+		*weight_y_scale = font->render_effect_weight_y;
+	}
+	if (mode != nullptr) {
+		*mode = font->render_effect_weight_mode;
+	}
+	return OK;
+}
+
 int KYTY_SYSV_ABI FontGetHorizontalLayout(FontHandle font_handle, FontHorizontalLayout* layout) {
 	PRINT_NAME();
 
@@ -2546,6 +2664,12 @@ LIB_DEFINE(InitFont_1) {
 	LIB_FUNC("6vGCkkQJOcI", Font::FontSetupRenderScalePixel);
 	LIB_FUNC("lz9y9UFO2UU", Font::FontSetupRenderEffectSlant);
 	LIB_FUNC("XIGorvLusDQ", Font::FontSetupRenderEffectWeight);
+	LIB_FUNC("CkVmLoCNN-8", Font::FontGetScalePixel);
+	LIB_FUNC("ynSqYL8VpoA", Font::FontGetEffectSlant);
+	LIB_FUNC("d7dDgRY+Bzw", Font::FontGetEffectWeight);
+	LIB_FUNC("EY38A01lq2k", Font::FontGetRenderScalePixel);
+	LIB_FUNC("Gqa5Pp7y4MU", Font::FontGetRenderEffectSlant);
+	LIB_FUNC("woOjHrkjIYg", Font::FontGetRenderEffectWeight);
 	LIB_FUNC("imxVx8lm+KM", Font::FontGetHorizontalLayout);
 	LIB_FUNC("3BrWWFU+4ts", Font::FontGetVerticalLayout);
 	LIB_FUNC("8h-SOB-asgk", Font::FontDefineAttribute);

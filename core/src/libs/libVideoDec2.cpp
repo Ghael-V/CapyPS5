@@ -8,6 +8,7 @@
 #include "libs/videoDec2Decoder.h"
 #include "loader/symbolDatabase.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -271,9 +272,15 @@ static void ApplyDecodedOutput(const Decoder::Output& decoded, Videodec2FrameBuf
 	}
 }
 
-static int32_t ValidateDecoderConfig(const Videodec2DecoderConfigInfo* config,
-                                     bool                              require_compute_queue) {
-	if (config->resource_type != VIDEODEC2_RESOURCE_TYPE_COMPUTE) {
+// Which call validates a decoder configuration: the memory query accepts any resource type, a
+// compute decoder (CreateDecoder) needs the compute resource type and a compute queue, and a
+// CreateDecoderBid decoder needs another resource type and no queue.
+enum class DecoderConfigUse { Query, Compute, Bid };
+
+static int32_t ValidateDecoderConfig(const Videodec2DecoderConfigInfo* config, DecoderConfigUse use) {
+	if ((use == DecoderConfigUse::Compute &&
+	     config->resource_type != VIDEODEC2_RESOURCE_TYPE_COMPUTE) ||
+	    (use == DecoderConfigUse::Bid && config->resource_type == VIDEODEC2_RESOURCE_TYPE_COMPUTE)) {
 		return VIDEODEC2_ERROR_RESOURCE_TYPE;
 	}
 
@@ -298,7 +305,7 @@ static int32_t ValidateDecoderConfig(const Videodec2DecoderConfigInfo* config,
 		return VIDEODEC2_ERROR_FRAME_WIDTH_HEIGHT;
 	}
 
-	if (require_compute_queue && config->compute_queue == nullptr) {
+	if (use == DecoderConfigUse::Compute && config->compute_queue == nullptr) {
 		return VIDEODEC2_ERROR_COMPUTE_QUEUE;
 	}
 
@@ -398,7 +405,7 @@ static int32_t KYTY_SYSV_ABI QueryDecoderMemoryInfo(const Videodec2DecoderConfig
 		return VIDEODEC2_ERROR_STRUCT_SIZE;
 	}
 
-	const auto validation_result = ValidateDecoderConfig(config, false);
+	const auto validation_result = ValidateDecoderConfig(config, DecoderConfigUse::Query);
 	if (validation_result != OK) {
 		return validation_result;
 	}
@@ -416,11 +423,9 @@ static int32_t KYTY_SYSV_ABI QueryDecoderMemoryInfo(const Videodec2DecoderConfig
 	return OK;
 }
 
-static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* config,
-                                           const Videodec2DecoderMemoryInfo* memory_info,
-                                           Videodec2Decoder*                 decoder) {
-	PRINT_NAME();
-
+static int32_t CreateDecoderWith(const Videodec2DecoderConfigInfo* config,
+                                 const Videodec2DecoderMemoryInfo* memory_info,
+                                 Videodec2Decoder* decoder, DecoderConfigUse use) {
 	if (config == nullptr || memory_info == nullptr || decoder == nullptr) {
 		return VIDEODEC2_ERROR_ARGUMENT_POINTER;
 	}
@@ -430,7 +435,7 @@ static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* con
 		return VIDEODEC2_ERROR_STRUCT_SIZE;
 	}
 
-	const auto validation_result = ValidateDecoderConfig(config, true);
+	const auto validation_result = ValidateDecoderConfig(config, use);
 	if (validation_result != OK) {
 		return validation_result;
 	}
@@ -459,6 +464,53 @@ static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* con
 	}
 
 	*decoder = state;
+	return OK;
+}
+
+static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* config,
+                                           const Videodec2DecoderMemoryInfo* memory_info,
+                                           Videodec2Decoder*                 decoder) {
+	PRINT_NAME();
+
+	return CreateDecoderWith(config, memory_info, decoder, DecoderConfigUse::Compute);
+}
+
+// Newer SDKs create the (non-compute) decoder through this call. Without it the default stub
+// returned 0 and never wrote the handle, so Decode and DeleteDecoder ran on garbage. Every decoder
+// here is the same host decoder, whatever the decoder id.
+// Adapted from AnyPS5 ce12107ff3 (AnyPS5 contributors).
+static int32_t KYTY_SYSV_ABI CreateDecoderBid(uint32_t                          bid,
+                                              const Videodec2DecoderConfigInfo* config,
+                                              const Videodec2DecoderMemoryInfo* memory_info,
+                                              Videodec2Decoder*                 decoder) {
+	PRINT_NAME();
+
+	if (bid != 1) {
+		static std::atomic_bool logged = false;
+		if (!logged.exchange(true)) {
+			LOGF_COLOR(Log::Color::Yellow, "Videodec2: CreateDecoderBid with decoder id %u, using the default decoder\n",
+			           bid);
+		}
+	}
+	return CreateDecoderWith(config, memory_info, decoder, DecoderConfigUse::Bid);
+}
+
+// The decoder keeps its own host memory; mapping more is accepted and ignored.
+static int32_t KYTY_SYSV_ABI MapDecoderMemory(Videodec2Decoder decoder, void* memory, uint64_t size) {
+	PRINT_NAME();
+
+	{
+		std::scoped_lock lock(g_decoder_mutex);
+		if (decoder == nullptr || !g_decoders.contains(decoder)) {
+			return VIDEODEC2_ERROR_DECODER_INSTANCE;
+		}
+	}
+	if (memory == nullptr) {
+		return VIDEODEC2_ERROR_ARGUMENT_POINTER;
+	}
+	if (size == 0) {
+		return VIDEODEC2_ERROR_MEMORY_SIZE;
+	}
 	return OK;
 }
 
@@ -682,6 +734,8 @@ LIB_DEFINE(InitVideoDec2_1) {
 	LIB_FUNC("UvtA3FAiF4Y", ReleaseComputeQueue);
 	LIB_FUNC("qqMCwlULR+E", QueryDecoderMemoryInfo);
 	LIB_FUNC("CNNRoRYd8XI", CreateDecoder);
+	LIB_FUNC("hjoVB02yu0U", CreateDecoderBid);
+	LIB_FUNC("2C6StOEz+nM", MapDecoderMemory);
 	LIB_FUNC("jwImxXRGSKA", DeleteDecoder);
 	LIB_FUNC("852F5+q6+iM", Decode);
 	LIB_FUNC("l1hXwscLuCY", Flush);

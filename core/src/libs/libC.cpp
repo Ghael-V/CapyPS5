@@ -433,6 +433,23 @@ static KYTY_SYSV_ABI char* getenv(const char* name) {
 	return it != environment.values.end() ? it->second.data() : nullptr;
 }
 
+static KYTY_SYSV_ABI int unsetenv(const char* name) {
+	PRINT_NAME();
+
+	LOGF("\t name = %s\n", (name != nullptr ? name : "<null>"));
+
+	if (name == nullptr || name[0] == '\0' || std::strchr(name, '=') != nullptr) {
+		*Posix::GetErrorAddr() = Posix::POSIX_EINVAL;
+		return -1;
+	}
+
+	auto&                       environment = GetGuestEnvironment();
+	std::lock_guard<std::mutex> lock(environment.mutex);
+
+	environment.values.erase(name);
+	return 0;
+}
+
 static KYTY_SYSV_ABI int64_t libc_time(int64_t* timer) {
 	const auto now = static_cast<int64_t>(std::time(nullptr));
 	if (timer != nullptr) {
@@ -1311,12 +1328,14 @@ static KYTY_SYSV_ABI int fprintf(VA_ARGS) {
 	return vfprintf(stream, format, &ctx.va_list);
 }
 
+// The guest environment, as for libc's getenv/setenv: the host one holds the emulator's own
+// variables, and a guest unsetenv must not remove them. Prompted by AnyPS5 7750545a2a.
 char* KYTY_SYSV_ABI getenv(const char* name) {
-	return ::getenv(name);
+	return LibC::getenv(name);
 }
 
 int KYTY_SYSV_ABI unsetenv(const char* name) {
-	return ::unsetenv(name);
+	return LibC::unsetenv(name);
 }
 
 void KYTY_SYSV_ABI qsort(void* base, size_t nmemb, size_t size, uint64_t compar) {
@@ -1721,6 +1740,7 @@ LIB_DEFINE(InitLibcInternal_1) {
 	// Misc / Environment
 	LIB_FUNC("smbQukfxYJM", LibcInternal::getenv);
 	LIB_FUNC("CRJcH8CnPSI", LibcInternal::unsetenv);
+	LIB_FUNC("M4YYbSFfJ8g", LibC::setenv);
 	LIB_FUNC("AEJdIVZTEmo", LibcInternal::qsort);
 	LIB_FUNC("cpCOXWMgha0", LibcInternal::rand);
 	LIB_FUNC("NesIgTmfF0Q", LibcInternal::bsearch);

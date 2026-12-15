@@ -5,6 +5,7 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/debugFlags.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
@@ -17,12 +18,19 @@
 #include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <deque>
 #include <mutex>
+#include <thread>
 
 namespace Libs {
+
+namespace LibKernel {
+void KernelDispatchPendingSignalForCurrentThread();
+} // namespace LibKernel
 
 LIB_VERSION("SystemService", 1, "SystemService", 1, 1);
 
@@ -294,6 +302,114 @@ static int KYTY_SYSV_ABI SystemServiceReportAbnormalTermination(const void* info
 
 	LOGF("\t info = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(info));
 
+	return OK;
+}
+
+// AppMessaging: no other application or shell ever sends this one a message, so the receive
+// queue stays empty; sends are checked and dropped. The event flags are a process-wide mask.
+// Adapted from AnyPS5 61f14e8567 (AnyPS5 contributors). The error values are the PS4 ones.
+constexpr int APP_MESSAGING_ERROR_INVALID_ARGUMENT = static_cast<int>(0x80C50001);
+constexpr int APP_MESSAGING_ERROR_NULL_POINTER     = static_cast<int>(0x80C50004);
+constexpr int APP_MESSAGING_ERROR_NO_MESSAGE       = static_cast<int>(0x80C50005);
+
+struct AppMessagingMessage {
+	int32_t  sender;
+	uint32_t type;
+	uint8_t  payload[8192];
+	uint32_t size;
+	uint64_t timestamp;
+};
+static_assert(sizeof(AppMessagingMessage) == 8216);
+
+static std::mutex g_app_messaging_flags_mutex;
+static uint64_t   g_app_messaging_flags = 0;
+
+static int AppMessagingCheckSend(const void* data, size_t size) {
+	if (size > sizeof(AppMessagingMessage::payload) || (size != 0 && data == nullptr)) {
+		return APP_MESSAGING_ERROR_INVALID_ARGUMENT;
+	}
+	return OK;
+}
+
+static int KYTY_SYSV_ABI AppMessagingTryReceiveMsg(AppMessagingMessage* message) {
+	PRINT_NAME();
+
+	if (message == nullptr) {
+		return APP_MESSAGING_ERROR_NULL_POINTER;
+	}
+	return APP_MESSAGING_ERROR_NO_MESSAGE;
+}
+
+// No message ever arrives: block like the console does, running the guest signals queued for the
+// thread so that a collector can still suspend it. `debug.capy.appmsg_block_receive 0` returns
+// NO_MESSAGE at once instead.
+static int KYTY_SYSV_ABI AppMessagingReceiveMsg(AppMessagingMessage* message) {
+	PRINT_NAME();
+
+	if (message == nullptr) {
+		return APP_MESSAGING_ERROR_NULL_POINTER;
+	}
+	static Common::DebugFlags::CachedValue block("debug.capy.appmsg_block_receive", 1);
+	while (block.Get() != 0) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		LibKernel::KernelDispatchPendingSignalForCurrentThread();
+	}
+	return APP_MESSAGING_ERROR_NO_MESSAGE;
+}
+
+static int KYTY_SYSV_ABI AppMessagingSendMsg(uint32_t app_id, uint32_t message_type, const void* data,
+                                             size_t size, uint32_t flags) {
+	PRINT_NAME();
+
+	LOGF("\t app_id = 0x%08" PRIx32 ", type = 0x%08" PRIx32 ", size = %zu, flags = 0x%" PRIx32 "\n",
+	     app_id, message_type, size, flags);
+	return AppMessagingCheckSend(data, size);
+}
+
+static int KYTY_SYSV_ABI AppMessagingSendMsgToShellCore(uint32_t message_type, const void* data,
+                                                        size_t size, uint32_t flags) {
+	PRINT_NAME();
+
+	LOGF("\t type = 0x%08" PRIx32 ", size = %zu, flags = 0x%" PRIx32 "\n", message_type, size, flags);
+	return AppMessagingCheckSend(data, size);
+}
+
+static int KYTY_SYSV_ABI AppMessagingSendMsgToShellUI(uint32_t message_type, const void* data,
+                                                      size_t size, uint32_t flags) {
+	PRINT_NAME();
+
+	LOGF("\t type = 0x%08" PRIx32 ", size = %zu, flags = 0x%" PRIx32 "\n", message_type, size, flags);
+	return AppMessagingCheckSend(data, size);
+}
+
+static int KYTY_SYSV_ABI AppMessagingSetEventFlag(int32_t /*app_id*/, uint64_t flags) {
+	PRINT_NAME();
+
+	std::lock_guard lock(g_app_messaging_flags_mutex);
+	g_app_messaging_flags |= flags;
+	return OK;
+}
+
+static int KYTY_SYSV_ABI AppMessagingClearEventFlag(int32_t /*app_id*/, uint64_t flags) {
+	PRINT_NAME();
+
+	std::lock_guard lock(g_app_messaging_flags_mutex);
+	g_app_messaging_flags &= ~flags;
+	return OK;
+}
+
+static int KYTY_SYSV_ABI AppMessagingTryGetEventFlag(uint64_t mask, uint64_t* flags, uint8_t clear) {
+	PRINT_NAME();
+
+	if (flags == nullptr) {
+		return APP_MESSAGING_ERROR_NULL_POINTER;
+	}
+	std::lock_guard lock(g_app_messaging_flags_mutex);
+	const uint64_t value = g_app_messaging_flags & mask;
+	*flags               = value;
+	if (clear != 0) {
+		g_app_messaging_flags &= ~value;
+	}
 	return OK;
 }
 
@@ -595,6 +711,27 @@ LIB_DEFINE(InitSystemGesture_1) {
 
 } // namespace SystemGesture
 
+namespace ShellCoreUtil {
+
+LIB_VERSION("ShellCoreUtil", 1, "SystemService", 1, 1);
+
+// No social screen is ever shown. The default stub returned 0 without writing the flag.
+// Adapted from AnyPS5 2bf428f67a (AnyPS5 contributors).
+static int KYTY_SYSV_ABI ShellCoreUtilGetSocialScreenStatus(bool* active) {
+	PRINT_NAME();
+
+	if (active != nullptr) {
+		*active = false;
+	}
+	return OK;
+}
+
+LIB_DEFINE(InitShellCoreUtil_1) {
+	LIB_FUNC("nG+HNBwQ4sw", ShellCoreUtil::ShellCoreUtilGetSocialScreenStatus);
+}
+
+} // namespace ShellCoreUtil
+
 LIB_DEFINE(InitSystemService_1) {
 	LIB_FUNC("JoBqSQt1yyA", SystemService::SystemServiceLoadExec);
 	LIB_FUNC("Vo5V8KAwCmk", SystemService::SystemServiceHideSplashScreen);
@@ -613,7 +750,16 @@ LIB_DEFINE(InitSystemService_1) {
 	LIB_FUNC("m5CYKX20wfg", SystemService::SystemServiceInitializePlayerDialogParam);
 	LIB_FUNC("uaieF+glFPs", SystemService::SystemServiceLaunchPlayerDialog);
 	LIB_FUNC("3s8cHiCBKBE", SystemService::SystemServiceReportAbnormalTermination);
+	LIB_FUNC("ZVRXXqj1n80", SystemService::AppMessagingTryReceiveMsg);
+	LIB_FUNC("jKgAUl6cLy0", SystemService::AppMessagingReceiveMsg);
+	LIB_FUNC("iKNXKsUtOjY", SystemService::AppMessagingTryGetEventFlag);
+	LIB_FUNC("hdoMbMFIDdE", SystemService::AppMessagingSetEventFlag);
+	LIB_FUNC("alZfRdr2RP8", SystemService::AppMessagingClearEventFlag);
+	LIB_FUNC("+zuv20FsXrA", SystemService::AppMessagingSendMsg);
+	LIB_FUNC("HIwEvx4kf6o", SystemService::AppMessagingSendMsgToShellCore);
+	LIB_FUNC("5ygy1IPUh5c", SystemService::AppMessagingSendMsgToShellUI);
 	SystemGesture::InitSystemGesture_1(s);
+	ShellCoreUtil::InitShellCoreUtil_1(s);
 }
 
 } // namespace Libs

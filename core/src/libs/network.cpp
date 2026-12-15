@@ -20,6 +20,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/select.h>
@@ -30,6 +31,7 @@
 #include "cpu/cpuBackend.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/debugFlags.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "common/threads.h"
@@ -55,6 +57,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace Libs::LibKernel {
+void KernelDispatchPendingSignalForCurrentThread();
+} // namespace Libs::LibKernel
 
 namespace Libs::Network {
 
@@ -981,6 +987,18 @@ constexpr int SOCKET_ABORT_FLAG_VALID_MASK             = SOCKET_ABORT_FLAG_RCV_P
 // Blocking waits are cut into slices this long so that an abort or a close reaches them.
 constexpr int SOCKET_WAIT_SLICE_MS = 50;
 
+// Runs the guest signals queued for this thread between two wait slices, so that a thread parked in
+// recv, epoll or select still answers a stop-the-world suspend request (an IL2CPP/Boehm collector
+// waits for every thread to acknowledge its signal). Call it only with no network lock held: the
+// handler may call back into the network library. `debug.capy.net_wait_signals 0` turns it off.
+// Adapted from AnyPS5 4bb919bdd9 (AnyPS5 contributors).
+static void DispatchGuestSignalsDuringWait() {
+	static Common::DebugFlags::CachedValue enabled("debug.capy.net_wait_signals", 1);
+	if (enabled.Get() != 0) {
+		LibKernel::KernelDispatchPendingSignalForCurrentThread();
+	}
+}
+
 struct EpollRegistration {
 	int           id = -1;
 	NetEpollEvent event {};
@@ -1137,19 +1155,60 @@ static int ConvertSocketOptionLevel(int level) {
 	return (level == 0xffff ? SOL_SOCKET : level);
 }
 
+// FreeBSD option numbers to the host's. Windows uses the BSD numbers for most of them, so the
+// unknown ones pass through there. Option list adapted from AnyPS5 93031e40cd (AnyPS5 contributors).
 static int ConvertSocketOptionName(int level, int option) {
 	if (level == 0xffff) {
 		switch (option) {
 			case 0x0004: return SO_REUSEADDR;
+			case 0x0008: return SO_KEEPALIVE;
+			case 0x0010: return SO_DONTROUTE;
 			case 0x0020: return SO_BROADCAST;
+			case 0x0080: return SO_LINGER; // struct linger: two ints on both sides
+			case 0x0100: return SO_OOBINLINE;
+#if defined(SO_REUSEPORT)
+			case 0x0200: return SO_REUSEPORT;
+#endif
 			case 0x1001: return SO_SNDBUF;
 			case 0x1002: return SO_RCVBUF;
+			case 0x1004: return SO_RCVLOWAT;
+#if !defined(_WIN32)
+			// BSD forms take a struct timeval, laid out like the host's on 64-bit Linux.
+			case 0x1005: return SO_SNDTIMEO;
+			case 0x1006: return SO_RCVTIMEO;
+#endif
 			case 0x1007: return SO_ERROR;
+			case 0x1008: return SO_TYPE;
+			// SCE forms take microseconds as an int (see IsSceTimeoutOption).
 			case 0x1105: return SO_SNDTIMEO;
+			case 0x1106: return SO_RCVTIMEO;
 			default: break;
 		}
-	} else if (level == 6 && option == 1) {
-		return TCP_NODELAY;
+	} else if (level == 6) {
+		switch (option) {
+			case 0x0001: return TCP_NODELAY;
+			case 0x0002: return TCP_MAXSEG;
+#if !defined(_WIN32)
+			case 0x0100: return TCP_KEEPIDLE;
+			case 0x0200: return TCP_KEEPINTVL;
+			case 0x0400: return TCP_KEEPCNT;
+#endif
+			default: break;
+		}
+	} else if (level == 0) {
+#if !defined(_WIN32)
+		switch (option) {
+			case 2: return IP_HDRINCL;
+			case 3: return IP_TOS;
+			case 4: return IP_TTL;
+			case 9: return IP_MULTICAST_IF;   // struct in_addr
+			case 10: return IP_MULTICAST_TTL; // u_char; Linux takes a char or an int
+			case 11: return IP_MULTICAST_LOOP;
+			case 12: return IP_ADD_MEMBERSHIP; // struct ip_mreq, same layout
+			case 13: return IP_DROP_MEMBERSHIP;
+			default: return -1;
+		}
+#endif
 	} else if (level == 41 && option == 27) {
 		return IPV6_V6ONLY;
 	}
@@ -1158,6 +1217,11 @@ static int ConvertSocketOptionName(int level, int option) {
 #else
 	return -1;
 #endif
+}
+
+// SO_SNDTIMEO and SO_RCVTIMEO in the SCE form: microseconds as an int.
+static bool IsSceTimeoutOption(int level, int option) {
+	return level == 0xffff && (option == 0x1105 || option == 0x1106);
 }
 
 static int* P2pSocketOption(P2pEndpoint& endpoint, int option) {
@@ -1426,6 +1490,7 @@ static int WaitSocketReady(SocketTransport& transport, NativeSocket socket, size
 		if (ready > 0 || (ready < 0 && errno != EINTR)) {
 			break;
 		}
+		DispatchGuestSignalsDuringWait();
 	}
 	{
 		std::lock_guard lock(transport.abort_mutex);
@@ -1486,6 +1551,45 @@ static int SelectSockets(int nfds, fd_set* readfds, fd_set* writefds, fd_set* ex
 			if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
 				return result;
 			}
+		}
+	}
+#else
+	// Wait in slices and run the queued guest signals between them (see
+	// DispatchGuestSignalsDuringWait). Adapted from AnyPS5 4bb919bdd9 (AnyPS5 contributors).
+	(void)stream_reads;
+	if (timeout == nullptr || timeout->tv_sec > 0 || timeout->tv_usec > 0) {
+		const fd_set requested_read   = readfds != nullptr ? *readfds : fd_set {};
+		const fd_set requested_write  = writefds != nullptr ? *writefds : fd_set {};
+		const fd_set requested_except = exceptfds != nullptr ? *exceptfds : fd_set {};
+		std::optional<std::chrono::steady_clock::time_point> deadline;
+		if (timeout != nullptr) {
+			deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout->tv_sec) +
+			           std::chrono::microseconds(timeout->tv_usec);
+		}
+		for (;;) {
+			if (readfds != nullptr) {
+				*readfds = requested_read;
+			}
+			if (writefds != nullptr) {
+				*writefds = requested_write;
+			}
+			if (exceptfds != nullptr) {
+				*exceptfds = requested_except;
+			}
+			auto wait = std::chrono::microseconds(SOCKET_WAIT_SLICE_MS * 1000);
+			if (deadline) {
+				const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+				    *deadline - std::chrono::steady_clock::now());
+				wait = std::clamp(remaining, std::chrono::microseconds::zero(), wait);
+			}
+			timeval slice {};
+			slice.tv_sec     = static_cast<decltype(slice.tv_sec)>(wait.count() / 1000000);
+			slice.tv_usec    = static_cast<decltype(slice.tv_usec)>(wait.count() % 1000000);
+			const int result = ::select(nfds, readfds, writefds, exceptfds, &slice);
+			if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
+				return result;
+			}
+			DispatchGuestSignalsDuringWait();
 		}
 	}
 #endif
@@ -1916,10 +2020,27 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 				auto* current = GetEpollSlot(eid);
 				return current == nullptr || !current->registrations.empty();
 			};
-			if (timeout < 0) {
-				g_epoll_changed.wait(lock, ready);
-			} else {
-				g_epoll_changed.wait_for(lock, std::chrono::microseconds(timeout), ready);
+			// Wait in slices, running the queued guest signals between them with the lock released.
+			std::optional<std::chrono::steady_clock::time_point> deadline;
+			if (timeout > 0) {
+				deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout);
+			}
+			while (!ready()) {
+				auto slice = std::chrono::microseconds(SOCKET_WAIT_SLICE_MS * 1000);
+				if (deadline) {
+					const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+					    *deadline - std::chrono::steady_clock::now());
+					if (remaining.count() <= 0) {
+						break;
+					}
+					slice = std::min(remaining, slice);
+				}
+				if (g_epoll_changed.wait_for(lock, slice, ready)) {
+					break;
+				}
+				lock.unlock();
+				DispatchGuestSignalsDuringWait();
+				lock.lock();
 			}
 			slot = GetEpollSlot(eid);
 			if (slot == nullptr) {
@@ -2024,6 +2145,7 @@ int KYTY_SYSV_ABI EpollWait(int eid, NetEpollEvent* events, int maxevents, int t
 		if (result != 0 || (deadline && std::chrono::steady_clock::now() >= *deadline)) {
 			break;
 		}
+		DispatchGuestSignalsDuringWait();
 	}
 	if (result == 0) {
 		return 0;
@@ -2540,7 +2662,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 	}
 
 	const bool socket_error = (level == 0xffff && optname == 0x1007);
-	const bool send_timeout = (level == 0xffff && optname == 0x1105);
+	const bool sce_timeout = IsSceTimeoutOption(level, optname);
 	optname                = ConvertSocketOptionName(level, optname);
 	if (optname < 0) {
 		return SetGuestSocketError(Posix::POSIX_ENOPROTOOPT);
@@ -2552,7 +2674,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 #endif
 	SocketLength len = static_cast<SocketLength>(*optlen);
 	void*        value = optval;
-	if (send_timeout) {
+	if (sce_timeout) {
 		if (*optlen < sizeof(int)) {
 			return SetGuestSocketError(Posix::POSIX_EINVAL);
 		}
@@ -2563,7 +2685,7 @@ int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32
 	                 &len) != 0) {
 		return SetHostSocketError();
 	}
-	if (send_timeout) {
+	if (sce_timeout) {
 #if defined(_WIN32)
 		const int64_t usec = static_cast<int64_t>(timeout) * 1000;
 #else
@@ -2658,7 +2780,11 @@ int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, 
 #endif
 		return failed ? SetHostSocketError() : 0;
 	}
-	const bool send_timeout = (level == 0xffff && optname == 0x1105);
+	// SO_SCE_CONNECTTIMEO has no host equivalent: accepted, connects keep the host timeout.
+	if (level == 0xffff && optname == 0x1109) {
+		return optlen == sizeof(int) ? 0 : SetGuestSocketError(Posix::POSIX_EINVAL);
+	}
+	const bool sce_timeout = IsSceTimeoutOption(level, optname);
 	optname                = ConvertSocketOptionName(level, optname);
 	if (optname < 0) {
 		return SetGuestSocketError(Posix::POSIX_ENOPROTOOPT);
@@ -2668,7 +2794,7 @@ int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, 
 #else
 	timeval timeout {};
 #endif
-	if (send_timeout) {
+	if (sce_timeout) {
 		if (optlen != sizeof(int)) {
 			return SetGuestSocketError(Posix::POSIX_EINVAL);
 		}
@@ -3494,6 +3620,34 @@ int KYTY_SYSV_ABI HttpsLoadCert(int http_ctx_id, int ca_cert_num, const void** /
 	return OK;
 }
 
+// No system CA certificates are exposed: an empty list instead of the uninitialised one the
+// default stub left. Adapted from AnyPS5 960d8927c7 (AnyPS5 contributors).
+int KYTY_SYSV_ABI HttpsGetCaList(int http_ctx_id, HttpsCaList* ca_list) {
+	PRINT_NAME();
+
+	LOGF("\t http_ctx_id = %d\n", http_ctx_id);
+
+	if (ca_list == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+	ca_list->ca_certs = nullptr;
+	ca_list->ca_num   = 0;
+	return OK;
+}
+
+int KYTY_SYSV_ABI HttpsFreeCaList(int http_ctx_id, HttpsCaList* ca_list) {
+	PRINT_NAME();
+
+	LOGF("\t http_ctx_id = %d\n", http_ctx_id);
+
+	if (ca_list == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+	ca_list->ca_certs = nullptr;
+	ca_list->ca_num   = 0;
+	return OK;
+}
+
 int KYTY_SYSV_ABI HttpsUnloadCert(int http_ctx_id) {
 	PRINT_NAME();
 
@@ -3695,6 +3849,32 @@ int KYTY_SYSV_ABI HttpGetStatusCode(int request_id, int* status_code) {
 
 	int send_result = HTTP_ERROR_BEFORE_SEND;
 	if (!g_net->HttpGetRequestResponse(Network::Id(request_id), &send_result, status_code, nullptr,
+	                                   nullptr, nullptr)) {
+		return HTTP_ERROR_INVALID_ID;
+	}
+
+	return send_result;
+}
+
+// No request ever gets a response: reading the body reports why (BEFORE_SEND, or the TIMEOUT the
+// send returned) instead of the default stub's 0, which reads as an empty, finished body.
+// Adapted from AnyPS5 960d8927c7 (AnyPS5 contributors).
+int KYTY_SYSV_ABI HttpReadData(int request_id, void* data, size_t size) {
+	PRINT_NAME();
+
+	LOGF("\t request_id = %d\n"
+	     "\t data       = 0x%016" PRIx64 "\n"
+	     "\t size       = %zu\n",
+	     request_id, reinterpret_cast<uint64_t>(data), size);
+
+	if (data == nullptr) {
+		return HTTP_ERROR_INVALID_VALUE;
+	}
+
+	EXIT_IF(g_net == nullptr);
+
+	int send_result = HTTP_ERROR_BEFORE_SEND;
+	if (!g_net->HttpGetRequestResponse(Network::Id(request_id), &send_result, nullptr, nullptr,
 	                                   nullptr, nullptr)) {
 		return HTTP_ERROR_INVALID_ID;
 	}
