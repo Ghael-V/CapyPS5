@@ -31,6 +31,22 @@ std::string SymbolDatabase::GenerateName(const SymbolResolve& s) {
 	                   s.module_version_minor, magic_enum::enum_name(s.type));
 }
 
+std::string SymbolDatabase::LibraryOfName(const std::string& record_name) {
+	const auto open = record_name.find('[');
+	if (open == std::string::npos) {
+		return {};
+	}
+	const auto close = record_name.find(']', open);
+	if (close == std::string::npos) {
+		return {};
+	}
+	auto library = record_name.substr(open + 1, close - open - 1);
+	if (const auto version = library.rfind("_v"); version != std::string::npos) {
+		library.resize(version);
+	}
+	return library;
+}
+
 void SymbolDatabase::Add(const SymbolResolve& s, uint64_t vaddr) {
 	SymbolRecord r {};
 	r.name  = GenerateName(s);
@@ -76,13 +92,14 @@ const SymbolRecord* SymbolDatabase::Find(const SymbolResolve& s) const {
 }
 
 const SymbolRecord* SymbolDatabase::FindByNid(const std::string& nid, SymbolType type,
-                                                uint64_t vaddr) const {
+                                                uint64_t vaddr, const std::string* library) const {
 	auto prefix = nid + "[";
 	auto suffix = fmt::format("[{}]", magic_enum::enum_name(type));
 
 	for (const auto& symbol: m_symbols) {
 		if ((vaddr == 0 || symbol.vaddr == vaddr) && symbol.name.starts_with(prefix) &&
-		    symbol.name.ends_with(suffix)) {
+		    symbol.name.ends_with(suffix) &&
+		    (library == nullptr || LibraryOfName(symbol.name) == *library)) {
 			return &symbol;
 		}
 	}

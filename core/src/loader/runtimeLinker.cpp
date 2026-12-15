@@ -1609,11 +1609,12 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 		const LibraryId* l = FindLibrary(*program, ids.at(1));
 		const ModuleId*  m = FindModule(*program, ids.at(2));
 
-		auto resolve_by_nid = [this, type](const std::string& nid, SymbolRecord* out) -> bool {
-			EXIT_IF(out == nullptr);
-
+		// `library` (as SymbolDatabase::LibraryOfName gives it) restricts the search to exports of
+		// that library, under any version or module; nullptr searches every library.
+		auto find_by_nid = [this, type](const std::string& nid, const std::string* library,
+		                                SymbolRecord* out) -> bool {
 			if (m_symbols != nullptr) {
-				if (const auto* rec = m_symbols->FindByNid(nid, type); rec != nullptr) {
+				if (const auto* rec = m_symbols->FindByNid(nid, type, 0, library); rec != nullptr) {
 					*out = *rec;
 					return true;
 				}
@@ -1621,7 +1622,8 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 
 			for (auto* p: m_programs) {
 				if (p != nullptr && p->export_symbols != nullptr) {
-					if (const auto* rec = p->export_symbols->FindByNid(nid, type); rec != nullptr) {
+					if (const auto* rec = p->export_symbols->FindByNid(nid, type, 0, library);
+					    rec != nullptr) {
 						*out = *rec;
 						return true;
 					}
@@ -1629,6 +1631,42 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 			}
 
 			return false;
+		};
+
+		// An export of the same library (other version or module) is preferred. A match in another
+		// library can have another ABI behind the same mangled name (libSceJson v1 imports would
+		// land in the libSceJson2 HLE), so each one is logged, and
+		// `debug.capy.nid_fallback_cross_lib 0` refuses them. The default keeps the cross-library
+		// fallback, which titles may rely on today. Prompted by AnyPS5 e3bf64c8da.
+		auto resolve_by_nid = [&find_by_nid](const std::string& nid, const std::string* library,
+		                                     SymbolRecord* out) -> bool {
+			EXIT_IF(out == nullptr);
+
+			if (library == nullptr) {
+				return find_by_nid(nid, nullptr, out);
+			}
+			if (find_by_nid(nid, library, out)) {
+				return true;
+			}
+			SymbolRecord other {};
+			if (!find_by_nid(nid, nullptr, &other)) {
+				return false;
+			}
+			static Common::DebugFlags::CachedValue cross_lib("debug.capy.nid_fallback_cross_lib", 1);
+			const bool allowed = cross_lib.Get() != 0;
+			LOGF_COLOR(Log::Color::Yellow, "PS5 NID fallback across libraries (%s): %s from %s -> %s\n",
+			           allowed ? "bound" : "refused", nid.c_str(), library->c_str(), other.name.c_str());
+#if defined(__ANDROID__)
+			__android_log_print(ANDROID_LOG_WARN, "CapyPS5-Link",
+			                    "NID fallback across libraries (%s): %s from %s -> %s",
+			                    allowed ? "bound" : "refused", nid.c_str(), library->c_str(),
+			                    other.name.c_str());
+#endif
+			if (!allowed) {
+				return false;
+			}
+			*out = other;
+			return true;
 		};
 
 		if (l != nullptr && m != nullptr) {
@@ -1680,7 +1718,8 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 			}
 
 			if (rec == nullptr) {
-				if (resolve_by_nid(sr.name, out_info)) {
+				const auto import_library = SymbolDatabase::LibraryOfName(SymbolDatabase::GenerateName(sr));
+				if (resolve_by_nid(sr.name, &import_library, out_info)) {
 					LOGF("PS5 NID fallback: %s -> %s\n", sr.name.c_str(), out_info->name.c_str());
 					return;
 				}
@@ -1717,7 +1756,7 @@ void RuntimeLinker::Resolve(const std::string& name, SymbolType type, Program* p
 #endif
 			}
 		} else {
-			if (resolve_by_nid(ids.at(0), out_info)) {
+			if (resolve_by_nid(ids.at(0), nullptr, out_info)) {
 				LOGF("PS5 NID fallback: %s -> %s (missing lib/module metadata)\n",
 				     ids.at(0).c_str(), out_info->name.c_str());
 				return;
