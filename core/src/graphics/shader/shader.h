@@ -114,12 +114,15 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 	[[nodiscard]] constexpr uint32_t InputPrimitiveSize() const {
 		switch (static_cast<Prospero::PrimitiveType>(input_primitive)) {
 			case Prospero::PrimitiveType::kPointList: return 1u;
-			case Prospero::PrimitiveType::kLineList: return 2u;
+			case Prospero::PrimitiveType::kLineList:
+			case Prospero::PrimitiveType::kLineStrip: return 2u;
 			default: return 3u;
 		}
 	}
 	[[nodiscard]] constexpr uint32_t InputPrimitiveStep() const {
+		// Line strips advance one vertex per line, as AGC assembles them.
 		switch (static_cast<Prospero::PrimitiveType>(input_primitive)) {
+			case Prospero::PrimitiveType::kLineStrip:
 			case Prospero::PrimitiveType::kTriFan:
 			case Prospero::PrimitiveType::kTriStrip: return 1u;
 			default: return InputPrimitiveSize();
