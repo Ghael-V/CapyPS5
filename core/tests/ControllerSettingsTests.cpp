@@ -173,9 +173,11 @@ void TestPadPortOwnership() {
 		Check(PadClose(rejected) == invalid_handle && PadGetHandle(user, 0, 0) == handle,
 		      "closing a rejected duplicate released the original owner");
 	}
-	Check(PadGetHandle(user + 1, 0, 0) == no_handle &&
-	          PadGetHandle(user, 2, 0) == no_handle && PadGetHandle(user, 0, 1) == no_handle,
-	      "a different port tuple aliased the open standard pad");
+	// Every local user id and pad type reaches the single emulated port (titles open it with the
+	// console's initial user id and specialized types), so they all see its handle.
+	Check(PadGetHandle(user + 1, 0, 0) == handle && PadGetHandle(user, 2, 0) == handle,
+	      "another local user or pad type did not reach the emulated port");
+	Check(PadGetHandle(user, 0, 1) == no_handle, "a second pad index aliased the emulated port");
 	SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, true);
 	Check(PadReadState(handle, &data) == 0 && data.connected &&
 	          data.buttons == PAD_BUTTON_CROSS,
@@ -386,7 +388,13 @@ void TestIndependentOutputsAndPadSwitch() {
 	SetRumble(200, 100);
 	Check(PadSetTriggerEffect(1, &param) == 0, "replacement pad trigger request failed");
 	EmergencyShutdown();
-	Check(GetActiveControllerId() == -1, "released controller remained active");
+#if defined(__ANDROID__)
+	// On Android the host's touch and keyboard input stays connected as the fallback pad.
+	constexpr int released_id = HOST_INPUT_CONTROLLER_ID;
+#else
+	constexpr int released_id = -1;
+#endif
+	Check(GetActiveControllerId() == released_id, "released controller remained active");
 	haptics.clear();
 	effects.clear();
 	CycleSetting(Setting::VibrationIntensity);
@@ -480,7 +488,8 @@ void TestTriggerEffectState() {
 	check_state(2, 5, "feedback at position 0 was suppressed by a dead zone");
 	param.command[0].data[1] = 0;
 	set_effect();
-	check_state(1, 5, "zero-strength feedback reported active");
+	// An effect without force drives the trigger as off and reports it off (KytyPS5 #2523).
+	check_state(0, 5, "zero-strength feedback was not reported off");
 
 	param.command[0]         = {};
 	param.command[0].mode    = 4;
@@ -528,7 +537,7 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "vibration at position 0 was suppressed");
 	param.command[0].data[2] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency vibration reported active");
+	check_state(0, 5, "zero-frequency vibration was not reported off");
 
 	param.command[0]          = {};
 	param.command[0].mode     = 6;
@@ -541,10 +550,10 @@ void TestTriggerEffectState() {
 	check_state(7, 5, "multi-position vibration did not activate at position 9");
 	param.command[0].data[0] = 0;
 	set_effect();
-	check_state(6, 5, "zero-frequency multi-position vibration reported active");
+	check_state(0, 5, "zero-frequency multi-position vibration was not reported off");
 
 	ResetInputState();
-	check_state(6, 3, "input reset retained a fired weapon");
+	check_state(0, 3, "input reset retained a fired weapon");
 	param.command[0].mode = 0;
 	set_effect();
 	check_state(0, 3, "off mode retained an effect state");

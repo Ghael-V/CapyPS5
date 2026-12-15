@@ -79,9 +79,16 @@ void TestValidAndInvalidMetadata() {
 	    AGC_ILLEGAL_DIRECT_OFFSET;
 	CheckRejected(attrib_only.mapped, "vertex-attribute-only AGC metadata was accepted");
 
+	// A shader without AGC user data has no vertex inputs: it is read as such, and the caller
+	// logs it, rather than failing the draw.
 	auto missing_header      = fixture.mapped;
 	missing_header.user_data = nullptr;
-	CheckRejected(missing_header, "missing AGC user-data header was accepted");
+	output.vertex_buffer_reg = 37;
+	output.vertex_attrib_reg = 41;
+	Check(ShaderReadVertexMetadata(missing_header, 64, output, &error) &&
+	          output.vertex_buffer_reg == -1 && output.vertex_attrib_reg == -1 &&
+	          output.input_semantics.empty(),
+	      "missing AGC user-data header was not read as no vertex inputs");
 
 	Fixture missing_offsets;
 	missing_offsets.user_data.direct_resource_offset = nullptr;

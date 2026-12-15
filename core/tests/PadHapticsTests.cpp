@@ -1273,7 +1273,13 @@ void TestAudioDefaultResumeFailure() {
 }
 } // namespace
 
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
+
 int main() {
+	// Without the Java side SDL on Android must be told main is ready and given the app's name.
+	SDL_SetMainReady();
+	SDL_SetAppMetadata("pad_haptics_tests", "1", "org.capyps5.tests");
 	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
 	TestAudioSpeakerFallback();
 	TestAudioSpeakerRouting();
