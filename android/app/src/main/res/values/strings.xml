@@ -371,7 +371,10 @@
     <string name="trophies_open">See trophies</string>
     <string name="whats_new_title">What\'s new in v%1$s</string>
     <string-array name="whats_new_items">
-        <item>PS5 packages: fixed a decompression error that stopped many packages from installing ("LZ chunk did not decode"). PS5 packages are still experimental.</item>
+        <item>Games packed as .zar files (made with the ZArchive tool from a game folder) now appear in the library and run directly from the file, using less storage.</item>
+        <item>Faster graphics on Adreno GPUs: images keep the GPU\'s compression, up to about 25\% more FPS in games limited by the GPU.</item>
+        <item>The back button of handhelds and controllers opens the in-game menu (controllers without their own B button keep it as Circle).</item>
+        <item>Many compatibility fixes in graphics, shaders, audio, system libraries and networking: several games that closed at start or showed the wrong image now work.</item>
     </string-array>
     <string name="option_language">Console language</string>
     <string name="option_language_desc">The language games are told the console uses. Games without it fall back to their own default.</string>

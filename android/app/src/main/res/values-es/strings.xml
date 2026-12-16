@@ -366,7 +366,10 @@
     <string name="trophies_open">Ver trofeos</string>
     <string name="whats_new_title">Lo nuevo en la v%1$s</string>
     <string-array name="whats_new_items">
-        <item>Paquetes de PS5: arreglado un error de descompresión que impedía instalar muchos paquetes ("LZ chunk did not decode"). Los paquetes de PS5 siguen siendo experimentales.</item>
+        <item>Los juegos empaquetados como archivo .zar (creados con la herramienta ZArchive a partir de la carpeta del juego) aparecen en la biblioteca y se ejecutan directamente desde el archivo, ocupando menos espacio.</item>
+        <item>Gráficos más rápidos en GPU Adreno: las imágenes conservan la compresión de la GPU, hasta un 25 % más de FPS en juegos limitados por la GPU.</item>
+        <item>El botón «atrás» de consolas portátiles y mandos abre el menú del juego (los mandos sin botón B propio lo siguen usando como Círculo).</item>
+        <item>Muchos arreglos de compatibilidad en gráficos, shaders, audio, bibliotecas del sistema y red: varios juegos que se cerraban al arrancar o mostraban mal la imagen ya funcionan.</item>
     </string-array>
     <string name="option_language">Idioma de la consola</string>
     <string name="option_language_desc">El idioma que el juego cree que usa la consola. Si el juego no lo incluye, usará el suyo por defecto.</string>

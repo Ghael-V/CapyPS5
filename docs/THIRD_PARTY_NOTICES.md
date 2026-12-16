@@ -29,6 +29,11 @@ are in each component's folder under `core/3rdparty/`.
 | stb | MIT / Public domain |
 | Tracy | BSD-3-Clause |
 | xxHash | BSD-2-Clause |
+| Zstandard (zstd) | BSD-3-Clause |
+| ZArchive | MIT-0 |
+| Opus | BSD-3-Clause |
+| Zydis | MIT |
+| Xbyak | BSD-3-Clause |
 | winpthread (mingw-w64) | MIT |
 | AndroidX, Jetpack Compose, Kotlin | Apache-2.0 |
 | ooz (Kraken decompressor, separate helper program) | GPL-3.0-or-later |
