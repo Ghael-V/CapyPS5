@@ -32,7 +32,7 @@
     <string name="game_options">Opciones del juego</string>
     <string name="game_options_of">Opciones de este juego · %1$s</string>
     <string name="library_empty">Tu biblioteca está vacía</string>
-    <string name="library_empty_desc">Copia cada juego como carpeta (con eboot.bin y sce_sys/) dentro de\n%1$s\no añade otra carpeta donde ya los tengas.</string>
+    <string name="library_empty_desc">Copia cada juego como carpeta (con eboot.bin y sce_sys/) o empaquetado como archivo .zar dentro de\n%1$s\no añade otra carpeta donde ya los tengas.</string>
     <string name="open_executable">Abrir un ejecutable</string>
 
     <!-- Categorías de ajustes -->

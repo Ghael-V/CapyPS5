@@ -44,7 +44,7 @@ object Trophies {
     private const val UNIX_EPOCH_TICK = 62135596800000000L
 
     fun packageFile(gameDir: String, service: Int = 0): File =
-        File(gameDir, "sce_sys/trophy2/trophy%02d.ucp".format(service))
+        File(org.capyps5.emulator.library.ArchiveGames.metadataPath(gameDir), "sce_sys/trophy2/trophy%02d.ucp".format(service))
 
     fun hasTrophies(gameDir: String): Boolean = packageFile(gameDir).isFile
 

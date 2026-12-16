@@ -28,7 +28,7 @@ object GameLookup {
     fun games(context: Context): List<GameItem> {
         val now = SystemClock.elapsedRealtime()
         cached?.let { (at, games) -> if (now - at < CACHE_MS) return games }
-        val games = Settings(context).libraryPaths.flatMap { GameItem.scan(File(it)) }
+        val games = Settings(context).libraryPaths.flatMap { GameItem.scan(File(it), context.cacheDir) }
             .distinctBy { it.elfPath }
             .filter { isTitleId(it.titleId) }
         cached = now to games

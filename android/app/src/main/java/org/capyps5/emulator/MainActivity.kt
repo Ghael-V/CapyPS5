@@ -118,9 +118,15 @@ class MainActivity : CapyActivity() {
         }
         openOptionsFor = intent?.getStringExtra(EXTRA_OPEN_OPTIONS)
         // `adb shell am start ... --es launch_elf <path> [--es launch_dir <dir>]` starts a game directly.
+        // A game archive (.zar) can be given as launch_elf too.
         intent?.getStringExtra("launch_elf")?.takeIf { File(it).exists() }?.let { elf ->
-            val dir = File(intent.getStringExtra("launch_dir") ?: File(elf).parent ?: "")
-            launchGame(GameItem.fromGameDir(dir, File(elf)))
+            val file = File(elf)
+            if (org.capyps5.emulator.library.ArchiveGames.isArchive(file)) {
+                GameItem.fromArchive(file, cacheDir)?.let(::launchGame)
+            } else {
+                val dir = File(intent.getStringExtra("launch_dir") ?: file.parent ?: "")
+                launchGame(GameItem.fromGameDir(dir, file))
+            }
         }
 
         // `adb shell am start ... --es install_pkg <path>` installs a package file into the main library folder.
@@ -312,7 +318,7 @@ class MainActivity : CapyActivity() {
 
     /** Games of every library folder, by name; a game found in two folders shows once. */
     private fun scanLibrary(): List<GameItem> =
-        settings.libraryPaths.flatMap { GameItem.scan(File(it)) }
+        settings.libraryPaths.flatMap { GameItem.scan(File(it), cacheDir) }
             .distinctBy { it.elfPath }
             .sortedBy { it.titleName.lowercase() }
 

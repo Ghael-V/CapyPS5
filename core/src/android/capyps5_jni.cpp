@@ -3,6 +3,7 @@
 
 #include "android/capyps5_jni.h"
 
+#include "common/archive.h"
 #include "common/common.h"
 #include "common/file.h"
 #include "common/debugFlags.h"
@@ -26,6 +27,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define LOG_TAG "CapyPS5-JNI"
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -125,7 +127,17 @@ JNIEXPORT jboolean JNICALL Java_org_capyps5_emulator_NativeBridge_nativeStartGam
 	options.app0_dir = game_str;
 	options.elf      = elf_str.empty() ? (game_str + "/eboot.bin") : elf_str;
 
-	if (!std::filesystem::exists(options.elf)) {
+	// A game packed as a ZArchive (.zar) is mounted as /app0, as on the desktop (--game).
+	if (const auto game = Common::PathFromUtf8(game_str);
+	    Common::IsSupportedArchive(game) && Common::File::IsFileExisting(game)) {
+		const auto root = Common::MakeArchivePath(game);
+		if (!Common::File::IsFileExisting(root / "eboot.bin")) {
+			ALOGW("nativeStartGame: archive does not contain eboot.bin: %s", game_str.c_str());
+			return JNI_FALSE;
+		}
+		options.app0_dir = root;
+		options.elf      = "/app0/eboot.bin";
+	} else if (!std::filesystem::exists(options.elf)) {
 		ALOGW("nativeStartGame: Executable does not exist on disk: %s", options.elf.c_str());
 		return JNI_FALSE;
 	}
@@ -145,6 +157,60 @@ JNIEXPORT jboolean JNICALL Java_org_capyps5_emulator_NativeBridge_nativeStartGam
 	});
 
 	return JNI_TRUE;
+}
+
+// Copies one member of a game archive (e.g. "sce_sys/icon0.png" of a .zar) to a host file, so the
+// library can show its metadata. Returns false when the archive or the member cannot be read.
+JNIEXPORT jboolean JNICALL Java_org_capyps5_emulator_NativeBridge_nativeArchiveExtract(
+    JNIEnv* env, jclass /*clazz*/, jstring archivePath, jstring memberPath, jstring destPath) {
+	if (archivePath == nullptr || memberPath == nullptr || destPath == nullptr) {
+		return JNI_FALSE;
+	}
+	const auto read = [env](jstring value) {
+		const char*       text = env->GetStringUTFChars(value, nullptr);
+		const std::string result(text);
+		env->ReleaseStringUTFChars(value, text);
+		return result;
+	};
+	const auto archive = Common::PathFromUtf8(read(archivePath));
+	const auto member  = Common::PathFromUtf8(read(memberPath));
+	const auto dest    = Common::PathFromUtf8(read(destPath));
+	if (!Common::IsSupportedArchive(archive)) {
+		return JNI_FALSE;
+	}
+	auto file = Common::OpenArchiveFile(Common::MakeArchivePath(archive, member));
+	if (file == nullptr) {
+		return JNI_FALSE;
+	}
+	// Metadata only: param files, icons and trophy packages.
+	constexpr uint64_t kMaxSize = 256ull * 1024 * 1024;
+	if (file->Size() > kMaxSize) {
+		return JNI_FALSE;
+	}
+	auto temp = dest;
+	temp += ".part";
+	FILE* out = std::fopen(temp.c_str(), "wb");
+	if (out == nullptr) {
+		return JNI_FALSE;
+	}
+	std::vector<uint8_t> buffer(1u << 20u);
+	bool                 ok = true;
+	for (uint64_t left = file->Size(); left != 0 && ok;) {
+		uint32_t got = 0;
+		file->Read(buffer.data(), static_cast<uint32_t>(std::min<uint64_t>(left, buffer.size())), &got);
+		ok = got != 0 && std::fwrite(buffer.data(), 1, got, out) == got;
+		left -= got;
+	}
+	ok = std::fclose(out) == 0 && ok;
+	std::error_code error;
+	if (ok) {
+		std::filesystem::rename(temp, dest, error);
+		ok = !error;
+	}
+	if (!ok) {
+		std::filesystem::remove(temp, error);
+	}
+	return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 // Frontend settings for this session (see Common::DebugFlags::SetFrontendOption). Called before

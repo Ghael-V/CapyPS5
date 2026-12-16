@@ -29,6 +29,13 @@ object GameRemoval {
     /** Walks the folder once (size and game count), so call it off the main thread. */
     fun check(game: GameItem, libraryPaths: List<String>): Check {
         val directory = File(game.directoryPath)
+        // A game archive (.zar) is one file inside a library folder.
+        if (game.isArchive) {
+            if (!directory.isFile) return Check.Refused(Reason.Missing, game.directoryPath)
+            val file = directory.canonicalFile
+            val inside = libraryPaths.any { file.path.startsWith(File(it).canonicalFile.path + File.separator) }
+            return if (inside) Check.Removable(file, file.length()) else Check.Refused(Reason.OutsideLibrary, file.path)
+        }
         if (!directory.isDirectory) return Check.Refused(Reason.Missing, game.directoryPath)
         val dir = directory.canonicalFile
         val roots = libraryPaths.map { File(it).canonicalFile }
@@ -49,7 +56,10 @@ object GameRemoval {
         return Check.Removable(dir, bytes)
     }
 
-    /** Deletes [directory] (a [Check.Removable] result); links are removed, never followed. */
+    /**
+     * Deletes [directory] (a [Check.Removable] result, or a game archive file); links are removed,
+     * never followed.
+     */
     fun delete(directory: File): Result<Unit> = runCatching {
         Files.walkFileTree(directory.toPath(), object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {

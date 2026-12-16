@@ -34,7 +34,7 @@
     <string name="game_options">Game options</string>
     <string name="game_options_of">Options for this game · %1$s</string>
     <string name="library_empty">Your library is empty</string>
-    <string name="library_empty_desc">Copy each game as a folder (with eboot.bin and sce_sys/) into\n%1$s\nor add another folder where you already keep them.</string>
+    <string name="library_empty_desc">Copy each game as a folder (with eboot.bin and sce_sys/) or packed as a .zar file into\n%1$s\nor add another folder where you already keep them.</string>
     <string name="open_executable">Open an executable</string>
 
     <!-- Settings categories -->

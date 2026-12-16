@@ -24,6 +24,8 @@ object NativeBridge {
     external fun nativeDestroySurface()
     external fun nativeStartGame(gamePath: String, elfPath: String): Boolean
     external fun nativeStopGame()
+    /** Copies `member` of a game archive (.zar) to `dest`; false when it cannot be read. */
+    external fun nativeArchiveExtract(archive: String, member: String, dest: String): Boolean
     /** Sets a core option (a debug.capy.* name) for this session; call before nativeStartGame. */
     external fun nativeSetOption(name: String, value: Long)
 

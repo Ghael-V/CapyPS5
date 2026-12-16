@@ -3,6 +3,7 @@
 
 package org.capyps5.emulator.model
 
+import org.capyps5.emulator.library.ArchiveGames
 import java.io.File
 
 data class GameItem(
@@ -17,7 +18,10 @@ data class GameItem(
     val isPs4: Boolean = false,
 ) {
     /** Unreal Engine build (UE4/UE5 command-line file or engine folder in app0). */
-    val isUnreal: Boolean get() = isUnrealDir(File(directoryPath))
+    val isUnreal: Boolean get() = isUnrealDir(File(ArchiveGames.metadataPath(directoryPath)))
+
+    /** Packed as a ZArchive (.zar): one file, read by the core without extracting it. */
+    val isArchive: Boolean get() = ArchiveGames.isArchivePath(directoryPath)
 
     companion object {
         fun isUnrealDir(dir: File): Boolean =
@@ -123,12 +127,29 @@ data class GameItem(
             result
         }.getOrNull()
 
-        /** Scans a root folder for game directories and loose executables. */
-        fun scan(root: File): List<GameItem> {
+        /** Builds an item from a game archive (.zar), its metadata extracted under [cacheRoot]. */
+        fun fromArchive(archive: File, cacheRoot: File): GameItem? {
+            val meta = ArchiveGames.metadataDir(archive, cacheRoot) ?: return null
+            val item = fromGameDir(meta)
+            return item.copy(
+                titleId = item.titleId.takeIf { it != meta.name } ?: archive.nameWithoutExtension,
+                titleName = item.titleName.takeIf { it != meta.name } ?: archive.nameWithoutExtension,
+                directoryPath = archive.absolutePath,
+                elfPath = archive.absolutePath,
+            )
+        }
+
+        /**
+         * Scans a root folder for game directories, game archives (.zar, when [cacheRoot] is given
+         * for their metadata) and loose executables.
+         */
+        fun scan(root: File, cacheRoot: File? = null): List<GameItem> {
             val entries = root.listFiles() ?: return emptyList()
             return entries.sortedBy { it.name.lowercase() }.mapNotNull { f ->
                 when {
                     f.isDirectory && File(f, "eboot.bin").exists() -> fromGameDir(f)
+                    cacheRoot != null && ArchiveGames.isArchive(f) ->
+                        runCatching { fromArchive(f, cacheRoot) }.getOrNull()
                     f.isFile && f.extension.lowercase() in setOf("elf", "self") ->
                         GameItem(f.nameWithoutExtension, f.name, f.parent ?: root.absolutePath, f.absolutePath)
                     else -> null
