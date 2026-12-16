@@ -40,6 +40,8 @@ struct HostFeatures {
 	// VkPhysicalDeviceSubgroupProperties::supportedStages. The stock Adreno driver lists compute
 	// only: in its other stages each invocation runs as a one-lane wave (see EmitterState::single_lane).
 	uint32_t subgroup_stages = 0xffffffffu;
+	// Quad operations in pixel shaders: DPP quad_perm reads the helper lanes through them.
+	bool fragment_quad_operations = false;
 	// Driver quirk (driverQuirks.cpp): pixel shaders that can kill export gl_FragCoord.z as their
 	// depth. The stock Adreno driver's low-resolution Z otherwise rejected later fragments of such
 	// draws in whole 8x8 blocks (God of War Ragnarok's dithered foliage left 8x8 holes in the depth).

@@ -709,6 +709,9 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	graphics.subgroup_size                 = properties11.subgroupSize;
 	ShaderRecompiler::g_host_features.subgroup_stages =
 	    static_cast<uint32_t>(properties11.subgroupSupportedStages);
+	ShaderRecompiler::g_host_features.fragment_quad_operations =
+	    (properties11.subgroupSupportedOperations & vk::SubgroupFeatureFlagBits::eQuad) &&
+	    (properties11.subgroupSupportedStages & vk::ShaderStageFlagBits::eFragment);
 	{
 		const auto& device = properties2.properties;
 		ApplyDriverQuirks({.vendor_id      = device.vendorID,
