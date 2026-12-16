@@ -84,7 +84,8 @@ abstract class CapyActivity : ComponentActivity() {
     private fun padMask(keyCode: Int): Int = when (faceSwapped(keyCode)) {
         KeyEvent.KEYCODE_BUTTON_A -> NativeBridge.BTN_CROSS
         KeyEvent.KEYCODE_BUTTON_B -> NativeBridge.BTN_CIRCLE
-        // Pads that report B as Back; the system back key and gesture open the menu instead.
+        // Pads that report B as Back (no B key of their own); a pad's own back button, the
+        // system back key and the gesture open the menu instead (see dispatchKeyEvent).
         KeyEvent.KEYCODE_BACK -> NativeBridge.BTN_CIRCLE
         KeyEvent.KEYCODE_BUTTON_X -> NativeBridge.BTN_SQUARE
         KeyEvent.KEYCODE_BUTTON_Y -> NativeBridge.BTN_TRIANGLE
@@ -117,11 +118,16 @@ abstract class CapyActivity : ComponentActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        // In game: the guide button, the system back key or gesture, or Select+Start together,
-        // opens the pause menu.
-        val systemBack = event.keyCode == KeyEvent.KEYCODE_BACK &&
-            !event.isFromSource(InputDevice.SOURCE_GAMEPAD) && !event.isFromSource(InputDevice.SOURCE_JOYSTICK)
-        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE || systemBack) {
+        // In game: the guide button, the system back key or gesture, a pad's own back button, or
+        // Select+Start together, opens the pause menu.
+        val back = event.keyCode == KeyEvent.KEYCODE_BACK
+        val fromPad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK)
+        val systemBack = back && !fromPad
+        // A pad that also has a B key has a separate back button (handhelds like the Odin); on
+        // the others Back is their B. Fallback keys Android makes from unhandled ones are not it.
+        val padBack = back && fromPad && (event.flags and KeyEvent.FLAG_FALLBACK) == 0 &&
+            event.device?.hasKeys(KeyEvent.KEYCODE_BUTTON_B)?.firstOrNull() == true
+        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE || systemBack || padBack) {
             if (down) {
                 if (InputRouter.onSystemBack?.invoke() == true) return true
                 InputRouter.onPauseRequested?.invoke()
