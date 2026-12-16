@@ -118,6 +118,8 @@ struct ImageInfo {
 	// PS4 (gfx7) render target: the bytes it really occupies in guest memory, 0 when unknown.
 	// data.size follows the gfx10 layout and can be larger, covering the game's next allocation.
 	uint64_t gfx7_guest_size  = 0;
+	// Views may use any compatible format: no format list (see Image::ViewFormatAllowed).
+	bool     any_view_format  = false;
 
 	struct Gfx7MicroLevel {
 		uint32_t pitch  = 0; // blocks

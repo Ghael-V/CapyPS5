@@ -1009,6 +1009,14 @@
    "description": "Images a shader can never reach are bound as empty instead of to a guessed texture. On by default: fixes wrong textures. Off binds them to the source texture."
   },
   {
+   "key": "view_format_list",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Color images list the formats their views use, so the GPU driver keeps image compression (much less memory traffic, faster rendering). On by default. Off makes every image fully reinterpretable, in case a game shows corrupted colors or textures."
+  },
+  {
    "key": "view_usage_mask",
    "tier": "allow",
    "type": "bool",

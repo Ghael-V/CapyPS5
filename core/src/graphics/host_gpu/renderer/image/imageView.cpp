@@ -374,6 +374,17 @@ vk::ImageView Image::FindView(const ImageViewInfo& view_info) {
 		}
 	}
 	normalized.usage = is_storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {};
+	if (!ViewFormatAllowed(normalized.format)) {
+		// Internal copies and clears reach here without a texture cache lookup. The texture
+		// cache recreates the image without its format list at the next lookup.
+		m_needs_any_view_format = true;
+		Common::DebugFlags::NoteOnce(
+		    "CapyPS5-ViewFmt",
+		    0x5646000000000000ull | (static_cast<uint64_t>(image.format) << 24u) |
+		        static_cast<uint64_t>(normalized.format),
+		    "view format %d is not listed by image format %d", static_cast<int>(normalized.format),
+		    static_cast<int>(image.format));
+	}
 	for (const auto& cached: views) {
 		if (cached.info == normalized) {
 			return cached.view;

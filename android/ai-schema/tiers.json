@@ -15,7 +15,7 @@
   "ngs2_voice_index_fallback", "ngs2_at9_delay", "audio2_push_unreserved",
   "tso",
   "appmsg_block_receive", "audio2_advance_blocks", "avplayer_eof_events", "direct_readback", "dispatch_indirect_sanitize", "ended_wave_barrier", "equeue_trigger_order", "fetch_offset_once", "fresh_backing", "gfx7_volume_pairs", "half_border_point_edge", "htile_handover", "indirect_table_cap", "net_wait_signals", "ngs2_starved_empty", "replaced_image_budget", "select_forwarding", "sema_fifo_signal", "texture_own_extent", "trophy2_lenient_register", "unreached_image_null", "wave32_lane_word", "zero_stride_payload",
-  "audio_volume_range", "avplayer_source_origin", "pad_open_once"
+  "audio_volume_range", "avplayer_source_origin", "pad_open_once", "view_format_list"
  ],
  "risky": [
   "function_table_calls", "ordered_count",
@@ -197,6 +197,7 @@
   "munmap_holes": "Unmapping memory skips pages that were never mapped, as measured on a PS5. On by default. Off restores the old errors, which can stop a game.",
   "audio_volume_range": "A game's request to set a main audio output louder than full volume fails, as on the console, instead of amplifying it. On by default. Off accepts any volume again.",
   "avplayer_source_origin": "Video playback times count from the start of the video file, so videos whose file starts at a later time play and seek correctly. On by default: such videos no longer freeze. Off uses the file's absolute times.",
+  "view_format_list": "Color images list the formats their views use, so the GPU driver keeps image compression (much less memory traffic, faster rendering). On by default. Off makes every image fully reinterpretable, in case a game shows corrupted colors or textures.",
   "pad_open_once": "The controller port opens once: opening it again fails as on the console and the game keeps its first handle. On by default. Off hands the same handle out again, in case a game stops getting input.",
   "tls_late_relocs": "Thread-local variables of a module that point into a library loaded later are fixed for threads created afterwards too. On by default. Off restores the old handling, where those threads kept an unresolved value."
  }

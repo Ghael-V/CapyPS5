@@ -292,6 +292,9 @@ private:
 	std::unordered_map<ImageId, ImageId>              m_depth_feedback_copies;
 	// Multisampled image -> its sample-0 copy (see FindFirstSampleTexture).
 	std::unordered_map<ImageId, ImageId>              m_first_sample_copies;
+	// Guest addresses whose images needed a view format outside their list: later images there
+	// are created without one (see Image::ViewFormatAllowed).
+	std::unordered_set<uint64_t>                      m_any_view_format;
 	std::map<uint64_t, MetaDataInfo>                  m_surface_metas;
 	// Set once a PS4 depth target with an HTile is bound (BufferCache::SynchronizeGfx7Htile).
 	std::atomic_bool                                  m_has_gfx7_htile {false};

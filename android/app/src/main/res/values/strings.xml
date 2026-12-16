@@ -470,6 +470,7 @@
     <string name="ai_setting_gfx7_volume_pairs">PS4 volume and layered textures</string>
     <string name="ai_setting_audio_volume_range">Main audio volume limit</string>
     <string name="ai_setting_avplayer_source_origin">Video times from the file start</string>
+    <string name="ai_setting_view_format_list">Keep GPU image compression</string>
     <string name="ai_setting_pad_open_once">Open the controller port once</string>
     <string name="ai_setting_tls_late_relocs">Thread variables of late libraries</string>
     <string name="ai_setting_half_border_point_edge">Half-border clamp with point filter</string>

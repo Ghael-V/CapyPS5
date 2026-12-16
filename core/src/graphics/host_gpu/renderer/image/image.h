@@ -184,6 +184,12 @@ public:
 	[[nodiscard]] bool IsScaled() const noexcept { return scale != 1.0f; }
 	// A BCn image stored decoded on a GPU without BCn textures (see BcDecoder).
 	[[nodiscard]] bool IsBcDecoded() const noexcept { return m_bc_decoded; }
+	// Whether a view may use `format`: color images list the formats of their views, which keeps
+	// the driver's framebuffer compression (see the constructor). Any format when nothing is listed.
+	[[nodiscard]] bool ViewFormatAllowed(vk::Format format) const noexcept;
+	// Set when a view outside the list was created anyway (internal copies and clears); the texture
+	// cache then recreates the image without the list at its next lookup.
+	[[nodiscard]] bool NeedsAnyViewFormat() const noexcept { return m_needs_any_view_format; }
 	[[nodiscard]] static vk::Extent3D ScaledExtent(vk::Extent3D extent, float scale) noexcept;
 
 	ImageInfo        info;
@@ -221,6 +227,8 @@ private:
 	                     uint64_t offset, uint64_t size);
 	[[nodiscard]] bool SkipBcDecodedCopy(const Image& source) const;
 	bool m_bc_decoded = false;
+	std::vector<vk::Format> m_view_formats;
+	bool                    m_needs_any_view_format = false;
 
 	[[nodiscard]] static vk::ImageAspectFlags FullAspectMask(vk::Format format) noexcept;
 	[[nodiscard]] static vk::ImageAspectFlags PrimaryAspect(vk::Format format) noexcept;

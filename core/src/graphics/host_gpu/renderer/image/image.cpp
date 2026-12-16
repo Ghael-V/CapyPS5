@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/renderer/image/tiler.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "kernel/memory.h"
+#include <vulkan/vulkan_format_traits.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -25,6 +26,7 @@
 #include <android/log.h>
 #endif
 #include <array>
+#include <string_view>
 #include <atomic>
 #include <cstdint>
 #include <fmt/format.h>
@@ -60,6 +62,53 @@ ImageCreateFlags(const GraphicContext& graphics, const ImageInfo& info, vk::Imag
 		flags |= vk::ImageCreateFlagBits::e2DArrayCompatible;
 	}
 	return flags;
+}
+
+// The formats a color image of format `own` lists for its views: the same texel size and bits
+// per component in any channel order and numeric type, and for 4-byte texels the 32-bit
+// single-channel formats. Drivers keep compression for such a list; for every format of the
+// size class (or none) they drop it.
+void FamilyFormats(vk::Format own, std::vector<vk::Format>& out) {
+	const auto own_size  = vk::blockSize(own);
+	const auto own_count = vk::componentCount(own);
+	if (own_size == 0 || own_count == 0 || vk::componentsAreCompressed(own)) {
+		return;
+	}
+	const auto bits_of = [](vk::Format format) {
+		std::array<uint8_t, 4> bits {};
+		for (uint8_t c = 0; c < vk::componentCount(format) && c < 4; c++) {
+			bits[c] = vk::componentBits(format, c);
+		}
+		std::sort(bits.begin(), bits.end());
+		return bits;
+	};
+	const auto is_color = [](vk::Format format) {
+		for (uint8_t c = 0; c < vk::componentCount(format); c++) {
+			const std::string_view name = vk::componentName(format, c);
+			if (name == "D" || name == "S") {
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!is_color(own)) {
+		return;
+	}
+	const auto own_bits = bits_of(own);
+	for (int i = 1; i <= static_cast<int>(vk::Format::eAstc12x12SrgbBlock); i++) {
+		const auto format = static_cast<vk::Format>(i);
+		if (format == own || vk::blockSize(format) != own_size || vk::componentsAreCompressed(format) ||
+		    vk::blockExtent(format) != std::array<uint8_t, 3> {1, 1, 1} || !is_color(format)) {
+			continue;
+		}
+		const bool same_layout = vk::componentCount(format) == own_count && bits_of(format) == own_bits;
+		const bool r32_view    = own_size == 4 &&
+		                      (format == vk::Format::eR32Uint || format == vk::Format::eR32Sint ||
+		                       format == vk::Format::eR32Sfloat);
+		if (same_layout || r32_view) {
+			out.push_back(format);
+		}
+	}
 }
 
 [[nodiscard]] bool HasFormatFeature(vk::FormatProperties      properties,
@@ -1270,17 +1319,22 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	create.tiling        = vk::ImageTiling::eOptimal;
 	create.initialLayout = vk::ImageLayout::eUndefined;
 	create.samples       = vulkan_sample_count(info.samples);
-	// Measurement probe: `setprop debug.capy.ubwc_probe 1` declares only the image's own format
-	// for render targets, which lets drivers keep framebuffer compression (UBWC) despite
-	// eMutableFormat. Views in other formats then read wrong data; for FPS comparisons only.
-	static Common::DebugFlags::CachedValue ubwc_probe("debug.capy.ubwc_probe", 0);
-	vk::ImageFormatListCreateInfo own_format {};
-	own_format.viewFormatCount = 1;
-	own_format.pViewFormats    = &create.format;
-	if (ubwc_probe.Get() != 0 && !info.IsBlock() &&
-	    (create.usage & (vk::ImageUsageFlagBits::eColorAttachment |
-	                     vk::ImageUsageFlagBits::eDepthStencilAttachment))) {
-		create.pNext = &own_format;
+	// Color images declare the formats their views may use: with a fully mutable format, drivers
+	// drop framebuffer compression (UBWC on Adreno), which multiplies the memory traffic of render
+	// targets and storage images. The family covers every channel order and numeric type of the
+	// same layout and the 32-bit single-channel views; a view outside it makes the texture cache
+	// recreate the image without the list (TextureCache::FindImage).
+	// `setprop debug.capy.view_format_list 0` declares no list (every image fully mutable).
+	static Common::DebugFlags::CachedValue view_format_list("debug.capy.view_format_list", 1);
+	vk::ImageFormatListCreateInfo format_list {};
+	if (view_format_list.Get() != 0 && !info.any_view_format && !m_bc_decoded && !info.IsBlock() &&
+	    info.samples == 1 && (create.flags & vk::ImageCreateFlagBits::eMutableFormat) &&
+	    (create.usage & vk::ImageUsageFlagBits::eColorAttachment)) {
+		m_view_formats.push_back(create.format);
+		FamilyFormats(create.format, m_view_formats);
+		format_list.viewFormatCount = static_cast<uint32_t>(m_view_formats.size());
+		format_list.pViewFormats    = m_view_formats.data();
+		create.pNext                = &format_list;
 	}
 
 	vk::ImageFormatProperties properties {};
@@ -1334,6 +1388,11 @@ uint64_t Image::HashGuestEdges() const {
 Image::~Image() {
 	KYTY_PROFILER_FUNCTION();
 	ReleaseBacking();
+}
+
+bool Image::ViewFormatAllowed(vk::Format format) const noexcept {
+	return m_view_formats.empty() || format == vk::Format::eUndefined ||
+	       std::find(m_view_formats.begin(), m_view_formats.end(), format) != m_view_formats.end();
 }
 
 void Image::ReleaseBacking() {

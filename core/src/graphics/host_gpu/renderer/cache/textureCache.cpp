@@ -401,7 +401,11 @@ float TextureCache::ChooseScale(const ImageDesc& desc) {
 	return scale;
 }
 
-ImageId TextureCache::InsertImage(const ImageInfo& info, float scale) {
+ImageId TextureCache::InsertImage(const ImageInfo& requested, float scale) {
+	auto info = requested;
+	if (!info.data.Empty() && m_any_view_format.contains(info.data.address)) {
+		info.any_view_format = true;
+	}
 	const auto id = CreateImageSlot(info, scale, info.data.size);
 	if (!info.data.Empty()) {
 		RegisterImage(id);
@@ -2477,6 +2481,31 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 				FreeImage(old_id);
 				result = upgraded_id;
 			}
+		}
+		// A color image lists the formats of its views to keep the driver's framebuffer
+		// compression; a view outside the list recreates it without one, keeping the contents.
+		if (result && (!m_slot_images[result].ViewFormatAllowed(desc.view_info.format) ||
+		               m_slot_images[result].NeedsAnyViewFormat())) {
+			const auto old_id = result;
+			m_any_view_format.insert(m_slot_images[old_id].info.data.address);
+			RefreshImage(old_id);
+			auto info            = m_slot_images[old_id].info;
+			info.any_view_format = true;
+			const auto promoted_id = InsertImage(info, m_slot_images[old_id].scale);
+			auto&      promoted    = m_slot_images[promoted_id];
+			auto&      old         = m_slot_images[old_id];
+			promoted.usage         = old.usage;
+			if (old.binding.is_bound || old.binding.is_target) {
+				old.binding.needs_rebind = true;
+			}
+			Common::DebugFlags::NoteOnce("CapyPS5-ViewFmt", 0x70726f6d00000000ull ^ info.data.address,
+			                             "image 0x%llx format %d viewed as %d: recreated without a format list",
+			                             static_cast<unsigned long long>(info.data.address),
+			                             static_cast<int>(old.backing.format),
+			                             static_cast<int>(desc.view_info.format));
+			CopyImage(promoted_id, old_id);
+			FreeImage(old_id);
+			result = promoted_id;
 		}
 		if (!result) {
 			result         = InsertImage(desc.info, ChooseScale(desc));
