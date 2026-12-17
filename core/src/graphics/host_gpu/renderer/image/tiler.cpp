@@ -36,6 +36,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/image.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
 
 #include <algorithm>
 #include <array>
@@ -64,7 +65,9 @@ TileManager::TileManager(GraphicContext& graphics, CommandScheduler& scheduler,
 	               nullptr};
 
 	vk::DescriptorSetLayoutCreateInfo descriptor_info {};
-	descriptor_info.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+	descriptor_info.flags        = m_graphics.push_descriptors_enabled
+	                                   ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+	                                   : vk::DescriptorSetLayoutCreateFlags {};
 	descriptor_info.bindingCount = static_cast<uint32_t>(bindings.size());
 	descriptor_info.pBindings    = bindings.data();
 	RequireVulkanSuccess(m_graphics.device.createDescriptorSetLayout(&descriptor_info, nullptr,
@@ -366,8 +369,9 @@ void TileManager::Record(vk::Buffer source, uint64_t source_offset, uint64_t sou
 		    index == 2 ? vk::DescriptorType::eUniformBuffer : vk::DescriptorType::eStorageBuffer;
 		writes[index].pBufferInfo = &infos[index];
 	}
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0,
-	                             static_cast<uint32_t>(writes.size()), writes.data());
+	BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eCompute, m_pipeline_layout, m_descriptor_layout,
+	                     writes, m_graphics.push_descriptors_enabled);
 	command.bindPipeline(vk::PipelineBindPoint::eCompute, GetPipeline(tiling.pipeline_slot));
 	const uint64_t groups   = (uint64_t {tiling.num_texels} + 63u) / 64u;
 	const uint32_t groups_y = static_cast<uint32_t>(
@@ -614,8 +618,9 @@ void TileManager::ConvertD16(Result source, Result target, D16Direction directio
 				writes[index].descriptorType  = vk::DescriptorType::eStorageBuffer;
 				writes[index].pBufferInfo     = &infos[index];
 			}
-			command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0,
-			                             static_cast<uint32_t>(writes.size()), writes.data());
+			BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(),
+			                     command, vk::PipelineBindPoint::eCompute, m_pipeline_layout,
+			                     m_descriptor_layout, writes, m_graphics.push_descriptors_enabled);
 			Conversion push {};
 			push.src_base    = source_binding.base;
 			push.dst_base    = target_binding.base;
@@ -705,8 +710,9 @@ void TileManager::GenerateGfx7Htile(Result depth, Result htile, const Gfx7HtileL
 			writes[index].descriptorType  = vk::DescriptorType::eStorageBuffer;
 			writes[index].pBufferInfo     = &infos[index];
 		}
-		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0,
-		                             static_cast<uint32_t>(writes.size()), writes.data());
+		BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+		                     vk::PipelineBindPoint::eCompute, m_pipeline_layout, m_descriptor_layout,
+		                     writes, m_graphics.push_descriptors_enabled);
 		// Same push-constant block size as Conversion: eight 32-bit fields.
 		Conversion push {};
 		push.src_base        = source_binding.base;
@@ -791,8 +797,9 @@ void TileManager::TransformColor(Result input, Result output, ColorTransform tra
 	    vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost,
 	    vk::PipelineStageFlagBits::eComputeShader, {}, 0, nullptr, 2, barriers, 0, nullptr);
 	command.bindPipeline(vk::PipelineBindPoint::eCompute, m_color_transform);
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0,
-	                             static_cast<uint32_t>(writes.size()), writes.data());
+	BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eCompute, m_pipeline_layout, m_descriptor_layout,
+	                     writes, m_graphics.push_descriptors_enabled);
 	Conversion push {};
 	push.src_base        = input_binding.base;
 	push.dst_base        = output_binding.base;

@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/gpuProfiler.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
 
 #include <algorithm>
 #if defined(__ANDROID__)
@@ -69,7 +70,9 @@ BcDecoder::BcDecoder(GraphicContext& graphics, CommandScheduler& scheduler)
 		                   vk::ShaderStageFlagBits::eCompute, nullptr};
 	}
 	vk::DescriptorSetLayoutCreateInfo descriptor_info {};
-	descriptor_info.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+	descriptor_info.flags        = m_graphics.push_descriptors_enabled
+	                                   ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+	                                   : vk::DescriptorSetLayoutCreateFlags {};
 	descriptor_info.bindingCount = static_cast<uint32_t>(bindings.size());
 	descriptor_info.pBindings    = bindings.data();
 	RequireVulkanSuccess(
@@ -225,8 +228,9 @@ BcDecoder::Decode(vk::CommandBuffer command, vk::Buffer source, uint64_t source_
 			writes[index].descriptorType  = vk::DescriptorType::eStorageBuffer;
 			writes[index].pBufferInfo     = index == 0 ? &input : &output;
 		}
-		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0,
-		                             static_cast<uint32_t>(writes.size()), writes.data());
+		BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+		                     vk::PipelineBindPoint::eCompute, m_pipeline_layout, m_descriptor_layout,
+		                     writes, m_graphics.push_descriptors_enabled);
 		const DecodePush push {blocks_x,
 		                       blocks_y,
 		                       count,
@@ -308,7 +312,9 @@ void BcDecoder::CreateVerifyPipeline() {
 		                   1, vk::ShaderStageFlagBits::eCompute, nullptr};
 	}
 	vk::DescriptorSetLayoutCreateInfo descriptor_info {};
-	descriptor_info.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+	descriptor_info.flags        = m_graphics.push_descriptors_enabled
+	                                   ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+	                                   : vk::DescriptorSetLayoutCreateFlags {};
 	descriptor_info.bindingCount = static_cast<uint32_t>(bindings.size());
 	descriptor_info.pBindings    = bindings.data();
 	RequireVulkanSuccess(m_graphics.device.createDescriptorSetLayout(&descriptor_info, nullptr,
@@ -453,8 +459,9 @@ void BcDecoder::Verify(vk::CommandBuffer command, vk::Buffer source, vk::Format 
 	writes[2].pBufferInfo = &block_descriptor;
 	writes[3].pBufferInfo = &result_descriptor;
 	command.bindPipeline(vk::PipelineBindPoint::eCompute, m_verify_pipeline);
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_verify_pipeline_layout, 0,
-	                             static_cast<uint32_t>(writes.size()), writes.data());
+	BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eCompute, m_verify_pipeline_layout,
+	                     m_verify_descriptor_layout, writes, m_graphics.push_descriptors_enabled);
 	const VerifyPush push {copy.imageExtent.width,
 	                       copy.imageExtent.height,
 	                       texels.bufferRowLength,
