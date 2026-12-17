@@ -2324,6 +2324,21 @@ int KYTY_SYSV_ABI getpagesize() {
 	return 0x4000;
 }
 
+int KYTY_SYSV_ABI mlock(const void* addr, size_t len) {
+	PRINT_NAME();
+	LOGF("\t addr = %p, len = %" PRIu64 "\n", addr, static_cast<uint64_t>(len));
+
+	// Guest memory stays resident in host memory; there is nothing to wire.
+	return 0;
+}
+
+int KYTY_SYSV_ABI munlock(const void* addr, size_t len) {
+	PRINT_NAME();
+	LOGF("\t addr = %p, len = %" PRIu64 "\n", addr, static_cast<uint64_t>(len));
+
+	return 0;
+}
+
 int KYTY_SYSV_ABI clock_gettime(int clock_id, LibKernel::KernelTimespec* time) {
 	PRINT_NAME();
 
@@ -2634,6 +2649,8 @@ LIB_DEFINE(InitLibKernel_1_Posix) {
 	LIB_FUNC("VkTAsrZDcJ0", sigfillset);
 	LIB_FUNC("BPE9s9vQQXo", mmap);
 	LIB_FUNC("k+AXqu2-eBc", getpagesize);
+	LIB_FUNC("mTBZfEal2Bw", mlock);
+	LIB_FUNC("OG4RsDwLguo", munlock);
 	LIB_FUNC("lLMT9vJAck0", clock_gettime);
 	LIB_FUNC("smIj7eqzZE8", clock_getres);
 	LIB_FUNC("n88vx3C5nW8", gettimeofday);
@@ -4064,6 +4081,8 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("tZY4+SZNFhA", Posix::msync);
 	LIB_FUNC("VkTAsrZDcJ0", Posix::sigfillset);
 	LIB_FUNC("BPE9s9vQQXo", Posix::mmap);
+	LIB_FUNC("mTBZfEal2Bw", Posix::mlock);
+	LIB_FUNC("OG4RsDwLguo", Posix::munlock);
 	InitLibKernel_1_FS(s);
 	InitLibKernel_1_Mem(s);
 	LIB_FUNC("3CNY4Z0Luc8", NamedObj::Create);
