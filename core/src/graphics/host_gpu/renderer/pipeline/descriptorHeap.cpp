@@ -18,6 +18,10 @@ constexpr std::array DescriptorPoolSizes = {
     vk::DescriptorPoolSize {vk::DescriptorType::eSampledImage, 8192},
     vk::DescriptorPoolSize {vk::DescriptorType::eStorageImage, 1024},
     vk::DescriptorPoolSize {vk::DescriptorType::eSampler, 1024},
+    // Helper passes (tiler uniform params, overlay and BC-verify combined samplers) commit
+    // sets here too when VK_KHR_push_descriptor is unavailable.
+    vk::DescriptorPoolSize {vk::DescriptorType::eUniformBuffer, 8192},
+    vk::DescriptorPoolSize {vk::DescriptorType::eCombinedImageSampler, 1024},
 };
 
 } // namespace

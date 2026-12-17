@@ -53,6 +53,12 @@ struct GraphicContext {
 	bool                               color_write_enable_enabled            = false;
 	bool                               image_view_min_lod_enabled            = false;
 	bool                               depth_clip_control_enabled            = false;
+	// VK_EXT_depth_clip_enable: absent on Mali system drivers and MoltenVK; the rasterizer
+	// then omits the depth-clip struct and accepts default depth clipping (see shaders.cpp).
+	bool                               depth_clip_enable_enabled             = false;
+	// VK_KHR_push_descriptor: absent on Mali system drivers. When false, descriptor sets are
+	// committed from the DescriptorHeap and bound traditionally instead of being pushed.
+	bool                               push_descriptors_enabled              = false;
 	bool                               depth_bounds_enabled                  = false;
 	bool                               multi_viewport_enabled                = false;
 	bool                               fill_mode_non_solid_enabled           = false;

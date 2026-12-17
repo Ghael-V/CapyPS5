@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/image/image.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 
 #include <algorithm>
@@ -72,7 +73,9 @@ BlitHelper::BlitHelper(GraphicContext& graphics, CommandScheduler& scheduler)
 	texture_binding.stageFlags      = vk::ShaderStageFlagBits::eFragment;
 
 	vk::DescriptorSetLayoutCreateInfo descriptor_info {};
-	descriptor_info.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+	descriptor_info.flags        = m_graphics.push_descriptors_enabled
+	                                   ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+	                                   : vk::DescriptorSetLayoutCreateFlags {};
 	descriptor_info.bindingCount = 1;
 	descriptor_info.pBindings    = &texture_binding;
 	RequireVulkanSuccess(m_graphics.device.createDescriptorSetLayout(&descriptor_info, nullptr,
@@ -273,8 +276,10 @@ void BlitHelper::ReinterpretColorAsMsDepth(Image& source, Image& destination) {
 	descriptor_write.descriptorCount = 1;
 	descriptor_write.descriptorType  = vk::DescriptorType::eSampledImage;
 	descriptor_write.pImageInfo      = &descriptor_image;
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_pipeline_layout, 0, 1,
-	                             &descriptor_write);
+	BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eGraphics, m_pipeline_layout, m_descriptor_layout,
+	                     std::span<vk::WriteDescriptorSet> {&descriptor_write, 1},
+	                     m_graphics.push_descriptors_enabled);
 	command.bindPipeline(vk::PipelineBindPoint::eGraphics,
 	                     GetPipeline({Pass::ColorToMsDepth, destination_info.samples,
 	                                  destination_info.pixel_format}));
@@ -361,8 +366,10 @@ void BlitHelper::CopyFirstSample(Image& source, Image& destination, uint32_t bas
 		descriptor_write.descriptorCount = 1;
 		descriptor_write.descriptorType  = vk::DescriptorType::eSampledImage;
 		descriptor_write.pImageInfo      = &descriptor_image;
-		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_pipeline_layout, 0, 1,
-		                             &descriptor_write);
+		BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+		                     vk::PipelineBindPoint::eGraphics, m_pipeline_layout, m_descriptor_layout,
+		                     std::span<vk::WriteDescriptorSet> {&descriptor_write, 1},
+		                     m_graphics.push_descriptors_enabled);
 		command.bindPipeline(vk::PipelineBindPoint::eGraphics,
 		                     GetPipeline({pass, 1, destination_info.pixel_format}));
 		command.setViewport(0, 1, &viewport);
@@ -493,8 +500,10 @@ void BlitHelper::CopyMsaa(Image& source, Image& destination) {
 		descriptor_write.descriptorCount = 1;
 		descriptor_write.descriptorType  = vk::DescriptorType::eSampledImage;
 		descriptor_write.pImageInfo      = &descriptor_image;
-		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_pipeline_layout, 0, 1,
-		                             &descriptor_write);
+		BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+		                     vk::PipelineBindPoint::eGraphics, m_pipeline_layout, m_descriptor_layout,
+		                     std::span<vk::WriteDescriptorSet> {&descriptor_write, 1},
+		                     m_graphics.push_descriptors_enabled);
 		command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
 		command.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0,
 		                      sizeof(params), &params);
