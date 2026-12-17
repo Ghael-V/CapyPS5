@@ -256,7 +256,8 @@ static void CreateDescriptorLayout(GraphicContext& graphics, PipelineCache::Pipe
 		                             "native sampler descriptors exceed device limit: %" PRIu64 "/%u",
 		                             samplers, limits.maxDescriptorSetSamplers);
 	}
-	pipeline.uses_push_descriptors = descriptor_count <= graphics.max_push_descriptors;
+	pipeline.uses_push_descriptors =
+	    graphics.push_descriptors_enabled && descriptor_count <= graphics.max_push_descriptors;
 
 	vk::DescriptorSetLayoutCreateInfo create {};
 	create.flags        = pipeline.uses_push_descriptors
@@ -538,13 +539,14 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	clip_ext.depthClipEnable = static_params.depth_clip_enable ? VK_TRUE : VK_FALSE;
 
 	vk::PipelineRasterizationStateCreateInfo rasterizer {};
-	// MoltenVK lacks VK_EXT_depth_clip_enable; omit the depth-clip struct on macOS and accept
-	// Vulkan's default depth clipping (enabled) instead of the PS5's clamp behavior.
-#if !defined(__APPLE__)
-	// The DB clamps depth to the viewport range after polygon offset is applied.
-	rasterizer.depthClampEnable = VK_TRUE;
-	rasterizer.pNext = &clip_ext;
-#endif
+	// Drivers without VK_EXT_depth_clip_enable (MoltenVK, Mali system drivers) omit the
+	// depth-clip struct and accept Vulkan's default depth clipping (enabled) instead of
+	// the PS5's clamp behavior, as on macOS before.
+	if (graphics.depth_clip_enable_enabled) {
+		// The DB clamps depth to the viewport range after polygon offset is applied.
+		rasterizer.depthClampEnable = VK_TRUE;
+		rasterizer.pNext            = &clip_ext;
+	}
 	vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT provoking_vertex {};
 	EXIT_NOT_IMPLEMENTED(static_params.provoking_vtx_last &&
 	                     !graphics.provoking_vertex_last_enabled);

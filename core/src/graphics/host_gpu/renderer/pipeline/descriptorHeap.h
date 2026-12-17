@@ -10,6 +10,7 @@
 
 #include <array>
 #include <deque>
+#include <span>
 #include <unordered_map>
 
 namespace Libs::Graphics {
@@ -41,6 +42,29 @@ private:
 	std::deque<std::pair<vk::DescriptorPool, uint64_t>> m_pending_pools;
 	std::unordered_map<vk::DescriptorSetLayout, Batch>  m_sets;
 };
+
+// Binds `writes` at set 0 of `pipeline_layout`: pushed when the device has
+// VK_KHR_push_descriptor (the layout was then created with ePushDescriptorKHR), otherwise
+// committed from the heap as a traditional descriptor set (the layout has no push flag).
+// The caller picks one form for a layout's whole lifetime, matching its create flag.
+inline void BindDescriptorWrites(vk::Device device, DescriptorHeap& heap,
+                                 vk::CommandBuffer           command, vk::PipelineBindPoint bind_point,
+                                 vk::PipelineLayout pipeline_layout,
+                                 vk::DescriptorSetLayout     set_layout,
+                                 std::span<vk::WriteDescriptorSet> writes,
+                                 bool                            use_push_descriptors) {
+	if (use_push_descriptors) {
+		command.pushDescriptorSetKHR(bind_point, pipeline_layout, 0,
+		                             static_cast<uint32_t>(writes.size()), writes.data());
+		return;
+	}
+	const auto set = heap.Commit(set_layout);
+	for (auto& write: writes) {
+		write.dstSet = set;
+	}
+	device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+	command.bindDescriptorSets(bind_point, pipeline_layout, 0, 1, &set, 0, nullptr);
+}
 
 } // namespace Libs::Graphics
 

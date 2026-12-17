@@ -752,7 +752,9 @@ void Swapchain::DrawOverlay(vk::CommandBuffer command, const Presenter::Layer& l
 		const vk::DescriptorSetLayoutBinding binding {0, vk::DescriptorType::eCombinedImageSampler,
 		                                              1, vk::ShaderStageFlagBits::eFragment};
 		vk::DescriptorSetLayoutCreateInfo    descriptors {};
-		descriptors.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+		descriptors.flags        = m_window.graphic_ctx.push_descriptors_enabled
+		                               ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+		                               : vk::DescriptorSetLayoutCreateFlags {};
 		descriptors.bindingCount = 1;
 		descriptors.pBindings    = &binding;
 		RequireVulkanSuccess(
@@ -839,7 +841,10 @@ void Swapchain::DrawOverlay(vk::CommandBuffer command, const Presenter::Layer& l
 	write.descriptorCount = 1;
 	write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 	write.pImageInfo      = &image;
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_overlay_layout, 0, 1, &write);
+	BindDescriptorWrites(device, m_window.render_context->GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eGraphics, m_overlay_layout, m_overlay_descriptors,
+	                     std::span<vk::WriteDescriptorSet> {&write, 1},
+	                     m_window.graphic_ctx.push_descriptors_enabled);
 	flags |= layer.premultiplied_alpha ? 1u : 0u;
 	command.pushConstants(m_overlay_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(flags),
 	                      &flags);

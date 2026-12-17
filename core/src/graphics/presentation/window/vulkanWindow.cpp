@@ -277,13 +277,9 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 		optional_feature(color_write_ext.colorWriteEnable, "colorWriteEnable");
 		optional_feature(image_view_min_lod.minLod, "image view minLod");
 		optional_feature(depth_clip_control.depthClipControl, "depthClipControl");
-#if defined(__APPLE__)
-		if (depth_clip_enable.depthClipEnable != VK_TRUE) {
-			LOGF("depthClipEnable is not supported\n");
-		}
-#else
-		check_feature(depth_clip_enable.depthClipEnable, "depthClipEnable");
-#endif
+		// Optional everywhere: MoltenVK and Mali system drivers lack VK_EXT_depth_clip_enable.
+		// The rasterizer omits the depth-clip struct then (see shaders.cpp), as on macOS.
+		optional_feature(depth_clip_enable.depthClipEnable, "depthClipEnable");
 #if !defined(__APPLE__)
 		check_feature(device_features2.features.depthClamp, "depthClamp");
 #if !defined(__ANDROID__) && !defined(ANDROID) && !defined(KYTY_PLATFORM_ANDROID)
@@ -360,8 +356,19 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 			bool extensions_missing = false;
 			for (const char* ext: device_extensions) {
 				if (!HasExtension(available_extensions, ext)) {
-					reject(fmt::format("{} is not supported", ext));
-					extensions_missing = true;
+					// Mali system drivers lack these two; both have renderer fallbacks (the
+					// heap of traditional descriptor sets, and default depth clipping), so
+					// neither is allowed to reject the device. They are filtered out of the
+					// enabled list before vkCreateDevice.
+					const bool optional_ext =
+					    strcmp(ext, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0 ||
+					    strcmp(ext, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME) == 0;
+					if (optional_ext) {
+						LOGF("%s is not supported; using a fallback\n", ext);
+					} else {
+						reject(fmt::format("{} is not supported", ext));
+						extensions_missing = true;
+					}
 				}
 			}
 
@@ -531,6 +538,15 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	graphics.color_write_enable_enabled = color_write_ext.colorWriteEnable == VK_TRUE;
 	graphics.depth_clip_control_enabled = depth_clip_control.depthClipControl == VK_TRUE;
 	graphics.image_view_min_lod_enabled = image_view_min_lod.minLod == VK_TRUE;
+	graphics.push_descriptors_enabled =
+	    HasExtension(device_extensions, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+	// Only set when the extension is enabled above and the feature is supported; the query
+	// chain in this function only reaches depth_clip_enable in that case.
+	graphics.depth_clip_enable_enabled =
+	    HasExtension(device_extensions, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME) &&
+	    depth_clip_enable.depthClipEnable == VK_TRUE;
+	LOGF("Vulkan optional extensions: pushDescriptor=%d depthClipEnable=%d\n",
+	     graphics.push_descriptors_enabled, graphics.depth_clip_enable_enabled);
 
 	const bool workgroup_layout_extension =
 	    HasExtension(device_extensions, VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME);
@@ -1451,6 +1467,31 @@ void WindowContext::CreateVulkan() {
 			    return graphic_ctx.physical_device.enumerateDeviceExtensionProperties(
 			        nullptr, count, values);
 		    });
+
+		// Device selection treats VK_KHR_push_descriptor and VK_EXT_depth_clip_enable as
+		// optional, so the wishlist reaching this point may name extensions this device
+		// lacks. Requesting an absent extension fails vkCreateDevice, so keep only the
+		// ones it actually exposes; the renderer falls back for the dropped ones.
+		device_extensions.erase(
+		    std::remove_if(device_extensions.begin(), device_extensions.end(),
+		                   [&](const char* ext) {
+			                   if (HasExtension(available_extensions, ext)) {
+				                   return false;
+			                   }
+			                   LOGF("Vulkan device extension %s not available; not enabling it\n",
+			                        ext);
+			                   return true;
+		                   }),
+		    device_extensions.end());
+		graphic_ctx.push_descriptors_enabled =
+		    HasExtension(device_extensions, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+		if (!graphic_ctx.push_descriptors_enabled) {
+			// The properties query above may still report a limit, but nothing may push.
+			graphic_ctx.max_push_descriptors = 0;
+		}
+		LOGF("Vulkan push descriptors: %s (max %u)\n",
+		     graphic_ctx.push_descriptors_enabled ? "enabled" : "unavailable, using heap sets",
+		     graphic_ctx.max_push_descriptors);
 
 		if (HasExtension(available_extensions, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
 			device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);

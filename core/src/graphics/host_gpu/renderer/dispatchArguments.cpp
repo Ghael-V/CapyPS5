@@ -7,6 +7,8 @@
 #include "common/assert.h"
 #include "gpu_tiler_shaders/dispatch_arguments_spv.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <algorithm>
@@ -31,7 +33,7 @@ struct Parameters {
 
 DispatchArgumentSanitizer::DispatchArgumentSanitizer(GraphicContext&   graphics,
                                                      CommandScheduler& scheduler)
-    : m_graphics(graphics),
+    : m_graphics(graphics), m_scheduler(scheduler),
       m_arguments(graphics, scheduler, MemoryUsage::DeviceLocal, 0, AllFlags, 4 * sizeof(uint32_t)) {
 	SetVulkanObjectNameF(m_graphics.device, m_arguments.Handle(), "Dispatch Arguments");
 
@@ -40,7 +42,9 @@ DispatchArgumentSanitizer::DispatchArgumentSanitizer(GraphicContext&   graphics,
 	    {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute, nullptr},
 	};
 	vk::DescriptorSetLayoutCreateInfo layout_info {};
-	layout_info.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
+	layout_info.flags        = m_graphics.push_descriptors_enabled
+	                               ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+	                               : vk::DescriptorSetLayoutCreateFlags {};
 	layout_info.bindingCount = std::size(bindings);
 	layout_info.pBindings    = bindings;
 	RequireVulkanSuccess(
@@ -113,7 +117,9 @@ const Buffer& DispatchArgumentSanitizer::Record(vk::CommandBuffer command, const
 	                             limits.maxComputeWorkGroupCount[1],
 	                             limits.maxComputeWorkGroupCount[2]};
 	command.bindPipeline(vk::PipelineBindPoint::eCompute, m_pipeline);
-	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_pipeline_layout, 0, writes);
+	BindDescriptorWrites(m_graphics.device, m_scheduler.Context().GetDescriptorHeap(), command,
+	                     vk::PipelineBindPoint::eCompute, m_pipeline_layout, m_descriptor_layout,
+	                     writes, m_graphics.push_descriptors_enabled);
 	command.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
 	                      sizeof(parameters), &parameters);
 	command.dispatch(1, 1, 1);

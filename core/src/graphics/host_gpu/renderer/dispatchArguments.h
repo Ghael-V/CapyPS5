@@ -37,6 +37,7 @@ public:
 
 private:
 	GraphicContext&         m_graphics;
+	CommandScheduler&       m_scheduler;
 	Buffer                  m_arguments;
 	vk::DescriptorSetLayout m_descriptor_layout = nullptr;
 	vk::PipelineLayout      m_pipeline_layout   = nullptr;
