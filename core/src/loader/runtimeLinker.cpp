@@ -45,6 +45,7 @@
 
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include <ucontext.h>
 #endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
@@ -754,6 +755,22 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 #if defined(__ANDROID__)
 			__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", buf);
 #endif
+			// A wider window, 256 bytes before and 64 after, so the function around the fault can be
+			// disassembled from a user's report without the game's executable.
+			for (uint64_t start = guest_rip - 256; start < guest_rip + 64; start += 64) {
+				if (!IsReadableRange(start, 64)) {
+					continue;
+				}
+				const auto* bytes = reinterpret_cast<const uint8_t*>(start);
+				std::string line  = fmt::format("guest code {:+d}:", static_cast<int64_t>(start - guest_rip));
+				for (int i = 0; i < 64; i++) {
+					line += fmt::format(" {:02x}", bytes[i]);
+				}
+				std::printf("%s\n", line.c_str());
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", line.c_str());
+#endif
+			}
 			// The x86 bytes around the guest instruction, so a report shows which instruction the
 			// JIT stopped on (the host code below is the translation).
 			if (IsReadableRange(guest_rip - 16, 32)) {
@@ -804,20 +821,63 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 #if defined(__aarch64__)
 			if (Cpu::GuestRipFromHostPc(info->exception_address) != 0) {
 				stack_pointer = info->r8;
-				char regs[320];
-				std::snprintf(regs, sizeof(regs),
-				              "guest regs: rax=%016" PRIx64 " rdx=%016" PRIx64 " rsp=%016" PRIx64 " rbp=%016" PRIx64
-				              " rsi=%016" PRIx64 " rdi=%016" PRIx64 " r8=%016" PRIx64 " r9=%016" PRIx64,
-				              info->rsi, info->rdi, info->r8, info->r9, info->r10, info->r11, info->r12, info->r13);
-				std::printf("%s\n", regs);
+				// FEX keeps the 16 guest registers in fixed host ones (FEXCore Arm64Emitter x64::SRA):
+				// rax x4, rcx x7, rdx x5, rbx x6, rsp x8, rbp x9, rsi x10, rdi x11, r8-r11 x12-x15,
+				// r12 x16, r13 x17, r14 x19, r15 x29.
+				std::string regs = "guest regs:";
+				std::string text;
 #if defined(__ANDROID__)
-				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", regs);
+				if (info->native_context != nullptr) {
+					const auto& mc = static_cast<const ucontext_t*>(info->native_context)->uc_mcontext;
+					static constexpr std::array<std::pair<const char*, int>, 16> map {{
+					    {"rax", 4}, {"rbx", 6}, {"rcx", 7}, {"rdx", 5}, {"rsi", 10}, {"rdi", 11}, {"rbp", 9},
+					    {"rsp", 8}, {"r8", 12}, {"r9", 13}, {"r10", 14}, {"r11", 15}, {"r12", 16}, {"r13", 17},
+					    {"r14", 19}, {"r15", 29}}};
+					for (const auto& [name, reg]: map) {
+						const auto value = static_cast<uint64_t>(mc.regs[reg]);
+						regs += fmt::format(" {}={:016x}", name, value);
+						// Registers that point at text (a name or path the game passed along), as
+						// ASCII or UTF-16.
+						if (value < 0x10000 || !IsReadableRange(value, 64)) {
+							continue;
+						}
+						const auto* bytes = reinterpret_cast<const uint8_t*>(value);
+						const bool  wide  = bytes[1] == 0 && bytes[0] >= 0x20 && bytes[0] < 0x7f;
+						std::string found;
+						for (size_t i = 0; i < 64; i += wide ? 2 : 1) {
+							const auto c = bytes[i];
+							if (c == 0 || (wide && bytes[i + 1] != 0)) {
+								break;
+							}
+							if (c < 0x20 || c >= 0x7f) {
+								found.clear();
+								break;
+							}
+							found += static_cast<char>(c);
+						}
+						if (found.size() >= 4) {
+							text += fmt::format(" {}=\"{}\"", name, found);
+						}
+					}
+				}
+#endif
+				if (regs.size() < 16) {
+					regs += fmt::format(" rax={:016x} rdx={:016x} rsp={:016x} rbp={:016x} rsi={:016x} rdi={:016x}",
+					                    info->rsi, info->rdi, info->r8, info->r9, info->r10, info->r11);
+				}
+				std::printf("%s\n", regs.c_str());
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", regs.c_str());
+				if (!text.empty()) {
+					__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "guest reg text:%s", text.c_str());
+				}
 #endif
 			}
 #endif
 			auto*       linker = Common::Singleton<Loader::RuntimeLinker>::Instance();
 			std::string trace  = "guest stack code:";
 			int         found  = 0;
+			std::vector<uint64_t> returns;
 			for (uint64_t offset = 0; offset < 4096 * sizeof(uint64_t) && found < 20; offset += sizeof(uint64_t)) {
 				if (!IsReadableRange(stack_pointer + offset, sizeof(uint64_t))) {
 					break;
@@ -832,11 +892,77 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				              value - program->base_vaddr);
 				trace += entry;
 				found++;
+				if (returns.size() < 12) {
+					returns.push_back(value);
+				}
 			}
 			std::printf("%s\n", trace.c_str());
 #if defined(__ANDROID__)
 			__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", trace.c_str());
 #endif
+			// The 24 bytes before each of those words that follows a call instruction (the rest are
+			// data that happens to point into a module); a direct call (e8) also names its target.
+			for (const auto value: returns) {
+				if (!IsReadableRange(value - 24, 24)) {
+					continue;
+				}
+				const auto* bytes   = reinterpret_cast<const uint8_t*>(value - 24);
+				const auto  before  = [bytes](int k) { return bytes[24 - k]; };
+				const auto  reg2    = [](uint8_t modrm, uint8_t mod) { return (modrm >> 6u) == mod && ((modrm >> 3u) & 7u) == 2; };
+				const bool  is_call = before(5) == 0xe8 ||                                 // call rel32
+				                     (before(2) == 0xff && reg2(before(1), 3)) ||          // call reg
+				                     (before(2) == 0xff && reg2(before(1), 0)) ||          // call [reg]
+				                     (before(3) == 0xff && reg2(before(2), 1)) ||          // call [reg+disp8]
+				                     (before(4) == 0xff && reg2(before(3), 1)) ||          // call [reg+sib+disp8]
+				                     (before(6) == 0xff && (reg2(before(5), 2) || before(5) == 0x15)) || // [reg+disp32], [rip+disp32]
+				                     (before(7) == 0xff && reg2(before(6), 2));            // call [reg+sib+disp32]
+				if (!is_call) {
+					continue;
+				}
+				const auto* program = linker->FindProgramByAddr(value);
+				std::string line    = fmt::format("call site {}+0x{:x}:", program->file_name.filename().string(),
+				                                  value - program->base_vaddr);
+				for (int i = 0; i < 24; i++) {
+					line += fmt::format(" {:02x}", bytes[i]);
+				}
+				if (bytes[19] == 0xe8) {
+					int32_t rel = 0;
+					std::memcpy(&rel, bytes + 20, sizeof(rel));
+					const uint64_t target = value + static_cast<int64_t>(rel);
+					if (const auto* callee = linker->FindProgramByAddr(target); callee != nullptr) {
+						line += fmt::format(" -> {}+0x{:x}", callee->file_name.filename().string(),
+						                    target - callee->base_vaddr);
+					}
+				}
+				std::printf("%s\n", line.c_str());
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", line.c_str());
+#endif
+			}
+			// What the game asked the system for just before the fault, on this thread.
+			for (const bool failed: {true, false}) {
+				std::array<Cpu::HleCallRecord, 24> calls {};
+				const auto count  = Cpu::RecentHleCalls(calls.data(), failed ? 12 : 24, failed);
+				const auto header = fmt::format("{} ({}):", failed ? "recent failed system calls" : "recent system calls", count);
+				std::printf("%s\n", header.c_str());
+#if defined(__ANDROID__)
+				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", header.c_str());
+#endif
+				for (size_t i = 0; i < count; i++) {
+					const auto& call = calls[i];
+					char        name[96];
+					const auto* caller = linker->FindProgramByAddr(call.caller);
+					const auto  line   = fmt::format("  {}({:#x}, {:#x}, {:#x}) = {:#x} from {}+0x{:x}",
+					                                 Cpu::HleFunctionNameNoWait(call.func, name, sizeof(name)), call.a0,
+					                                 call.a1, call.a2, call.ret,
+					                                 caller != nullptr ? caller->file_name.filename().string() : "?",
+					                                 caller != nullptr ? call.caller - caller->base_vaddr : call.caller);
+					std::printf("%s\n", line.c_str());
+#if defined(__ANDROID__)
+					__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", line.c_str());
+#endif
+				}
+			}
 		}
 		std::fflush(stdout);
 	}

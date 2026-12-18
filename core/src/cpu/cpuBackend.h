@@ -31,6 +31,25 @@ uint64_t GuestReturnAddress();
 /** Guest RIP of the translated code at host address `host_pc` on this thread (0 when unknown). */
 uint64_t GuestRipFromHostPc(uint64_t host_pc);
 
+/** One HLE call as kept for crash reports. */
+struct HleCallRecord {
+	uint64_t func   = 0; // host function
+	uint64_t caller = 0; // guest return address
+	uint64_t a0     = 0;
+	uint64_t a1     = 0;
+	uint64_t a2     = 0;
+	uint64_t ret    = 0;
+};
+/**
+ * The current thread's most recent HLE calls, oldest first, without the lock and timing calls
+ * made thousands of times a second. With `failed` only the calls that returned an SCE error code
+ * (0x8xxxxxxx). Always recorded, so a crash report from a user's device shows what the game asked
+ * for just before it failed. Returns how many records were written to `out`.
+ */
+size_t RecentHleCalls(HleCallRecord* out, size_t max, bool failed);
+/** Name of an HLE host function, or "?" (never waits on a lock: safe from a crash handler). */
+const char* HleFunctionNameNoWait(uint64_t func, char* buffer, size_t size);
+
 enum class BackendType {
 	Native,      // Direct x86_64 host execution (PC)
 	Dynarec,     // Dynamic binary translation (FEXCore / ARM64 JIT)

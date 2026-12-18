@@ -36,8 +36,10 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
@@ -128,6 +130,48 @@ std::string HleFunctionName(uint64_t func) {
 }
 
 thread_local uint64_t t_last_hle_func = 0;
+
+// Recent HLE calls of this thread for crash reports (RecentHleCalls). Lock, TLS and clock calls
+// are left out so the window reaches back past them; whether a function is one of those is cached
+// per thread, keyed by its address, so the name is only looked up on a cache miss.
+constexpr size_t      HLE_RECENT_CALLS  = 48;
+constexpr size_t      HLE_FAILED_CALLS  = 12;
+constexpr size_t      HLE_NOISY_CACHE   = 256;
+thread_local Cpu::HleCallRecord t_hle_recent[HLE_RECENT_CALLS];
+thread_local uint32_t      t_hle_recent_next = 0;
+thread_local Cpu::HleCallRecord t_hle_failed[HLE_FAILED_CALLS];
+thread_local uint32_t      t_hle_failed_next = 0;
+thread_local uint64_t      t_hle_noisy_func[HLE_NOISY_CACHE];
+thread_local bool          t_hle_noisy_flag[HLE_NOISY_CACHE];
+
+bool IsNoisyHleName(const std::string& name) {
+	static constexpr std::array<const char*, 24> noisy {
+	    "Mutex", "mutex", "Getspecific", "Setspecific", "PthreadSelf", "wlock", "Rwlock", "Getthreadid",
+	    "PthreadEqual", "gettimeofday", "ReadTsc", "ClockGettime", "GetProcessTime", "tls_get_addr", "memset",
+	    "memcpy", "Cond", "cond", "Usleep", "Nanosleep", "SpinLock", "Yield", "GetPortState", "PadRead"};
+	return std::any_of(noisy.begin(), noisy.end(), [&name](const char* item) { return name.find(item) != std::string::npos; });
+}
+
+void RecordHleCall(uint64_t func, uint64_t caller, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t ret) {
+	const size_t slot = static_cast<size_t>((func * 0x9E3779B97F4A7C15ull) >> 56u) % HLE_NOISY_CACHE;
+	bool         noisy = false;
+	if (t_hle_noisy_func[slot] == func) {
+		noisy = t_hle_noisy_flag[slot];
+	} else {
+		noisy                   = IsNoisyHleName(HleFunctionName(func));
+		t_hle_noisy_func[slot] = func;
+		t_hle_noisy_flag[slot] = noisy;
+	}
+	if (noisy) {
+		return;
+	}
+	const Cpu::HleCallRecord record {func, caller, a0, a1, a2, ret};
+	t_hle_recent[t_hle_recent_next++ % HLE_RECENT_CALLS] = record;
+	const auto high = ret >> 32u;
+	if ((static_cast<uint32_t>(ret) & 0xF0000000u) == 0x80000000u && (high == 0 || high == 0xFFFFFFFFu)) {
+		t_hle_failed[t_hle_failed_next++ % HLE_FAILED_CALLS] = record;
+	}
+}
 
 std::mutex           g_hle_stats_mutex;
 std::vector<HleStat> g_hle_stats;
@@ -670,6 +714,7 @@ public:
 			                  a8, a9, a10, a11, a12, a13, a14, a15);
 			t_last_hle_func = host_func;
 			t_hle_saved     = outer_saved;
+			RecordHleCall(host_func, guest_stack != nullptr ? stack_args[0] : 0, a0, a1, a2, ret);
 			{
 				// `setprop debug.capy.hle_trace N` (before launching a game): log the first N HLE
 				// calls with their first arguments and result (tag CapyPS5-HleTrace), to see what a
@@ -1401,6 +1446,28 @@ CpuBackend* CpuBackend::Instance() {
 namespace Cpu {
 uint64_t LastHleFunction() {
 	return t_last_hle_func;
+}
+
+size_t RecentHleCalls(HleCallRecord* out, size_t max, bool failed) {
+	const auto*  ring     = failed ? t_hle_failed : t_hle_recent;
+	const size_t capacity = failed ? HLE_FAILED_CALLS : HLE_RECENT_CALLS;
+	const auto   next     = failed ? t_hle_failed_next : t_hle_recent_next;
+	const size_t count    = std::min<size_t>({next, capacity, max});
+	for (size_t i = 0; i < count; i++) {
+		out[i] = ring[(next - count + i) % capacity];
+	}
+	return count;
+}
+
+const char* HleFunctionNameNoWait(uint64_t func, char* buffer, size_t size) {
+	std::snprintf(buffer, size, "?");
+	if (s_trampoline_mutex.try_lock()) {
+		if (const auto it = s_trampoline_names.find(func); it != s_trampoline_names.end()) {
+			std::snprintf(buffer, size, "%s", it->second.c_str());
+		}
+		s_trampoline_mutex.unlock();
+	}
+	return buffer;
 }
 
 uint64_t GuestReturnAddress() {
