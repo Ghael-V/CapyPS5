@@ -5,6 +5,7 @@
 #include "emulator.h"
 
 #include "common/abi.h"
+#include "common/debugFlags.h"
 #include "common/assert.h"
 #include "cpu/cpuBackend.h"
 #include "common/emulatorConfig.h"
@@ -201,6 +202,15 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 		// PS4 user space reaches 0xfbffffffff: windows the host cannot back get emulator blocks
 		// (no guest code has been translated yet).
 		(void)Libs::LibKernel::Memory::EnableGuestRemap();
+	} else {
+		// PS5 games get the same remap: with the plain 39-bit mask a fixed map above the host
+		// limit (0xfa00000000) can only live at one host address (0x7a00000000), which Android's
+		// own allocator sometimes holds, and the game then fails at start depending on the boot.
+		// No cost showed in frame rates. `debug.capy.guest_remap 0` goes back to the mask.
+		static Common::DebugFlags::CachedValue guest_remap("debug.capy.guest_remap", 1);
+		if (guest_remap.Get() != 0) {
+			(void)Libs::LibKernel::Memory::EnableGuestRemap();
+		}
 	}
 
 	if (dbg_print_reloc) {

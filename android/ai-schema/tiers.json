@@ -19,7 +19,7 @@
  ],
  "risky": [
   "function_table_calls", "ordered_count",
-  "direct_mem_mb", "clip_reserve", "address_fold", "guest_native", "fex_host_features", "guest_read_cache",
+  "direct_mem_mb", "clip_reserve", "address_fold", "guest_remap", "guest_native", "fex_host_features", "guest_read_cache",
   "stream_mb", "read_ahead_kb", "write_fault_kb", "event_barriers", "defer_write_barrier", "rp_mode",
   "pix_center", "kill_mode", "fp_preserve", "exact_denorm", "exact_minmax", "loop_budget", "loop_cap",
   "wait_us", "ts_scale", "scaled_dispatch", "prefetch", "audio2_openal",
@@ -146,6 +146,7 @@
   "direct_mem_mb": "Size of the guest's direct memory in MiB (PS5 has 13824). Read once at start.",
   "clip_reserve": "Shrink the huge fixed memory reservations of Unreal Engine 4/5 to fit a 39-bit host address space. Off makes those games fail to start.",
   "address_fold": "Fold guest addresses beyond a 39-bit host address space. Off breaks games that map memory there.",
+  "guest_remap": "PS5 games place memory they map above a 39-bit host address space wherever the host has room, through a table, instead of at one fixed host address. On by default. Off goes back to the fixed address, where games can fail at start when Android already uses it.",
   "guest_native": "Run some HLE functions as guest code instead of traps. Off keeps every HLE function a trap (slower).",
   "fex_host_features": "Detect the host CPU's features for the x86 translator. Off uses a fixed list.",
   "guest_read_cache": "Cache small guest memory reads per thread.",

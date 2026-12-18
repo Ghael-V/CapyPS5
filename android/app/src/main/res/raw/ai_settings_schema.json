@@ -487,6 +487,14 @@
    "description": "Cache small guest memory reads per thread."
   },
   {
+   "key": "guest_remap",
+   "tier": "risky",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "PS5 games place memory they map above a 39-bit host address space wherever the host has room, through a table, instead of at one fixed host address. On by default. Off goes back to the fixed address, where games can fail at start when Android already uses it."
+  },
+  {
    "key": "half_border_point_edge",
    "tier": "allow",
    "type": "bool",
