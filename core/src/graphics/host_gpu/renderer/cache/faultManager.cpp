@@ -104,6 +104,14 @@ void FaultManager::ProcessFaultBuffer() {
 	auto post_barrier         = pre_barrier;
 	post_barrier.srcStageMask  = vk::PipelineStageFlagBits2::eComputeShader;
 	post_barrier.dstStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
+	// The CPU reads the records once the tick completes.
+	auto download_barrier          = post_barrier;
+	download_barrier.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+	download_barrier.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	download_barrier.buffer        = m_download_buffer.Handle();
+	download_barrier.offset        = offset;
+	download_barrier.size          = PageFaultAreaSize;
+	const std::array post_barriers {post_barrier, download_barrier};
 
 	const vk::DescriptorBufferInfo infos[] {
 	    {m_fault_buffer.Handle(), 0, m_fault_buffer.Size()},
@@ -131,7 +139,8 @@ void FaultManager::ProcessFaultBuffer() {
 	const auto num_threads    = BufferCache::CACHING_NUMPAGES / 128; // Four words per invocation.
 	const auto num_workgroups = (num_threads + 63) / 64;
 	command.dispatch(static_cast<uint32_t>(num_workgroups), 1, 1);
-	dependency.pBufferMemoryBarriers = &post_barrier;
+	dependency.bufferMemoryBarrierCount = static_cast<uint32_t>(post_barriers.size());
+	dependency.pBufferMemoryBarriers    = post_barriers.data();
 	command.pipelineBarrier2(dependency);
 
 	const auto area = m_current_area;
