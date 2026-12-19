@@ -1187,6 +1187,7 @@ void BufferCache::CopyBuffer(uint64_t dst_vaddr, uint64_t src_vaddr, uint64_t si
 			     " size=0x%016" PRIx64 " skipped\n", src_vaddr, dst_vaddr, size);
 			return;
 		}
+		m_texture_cache.DropEvictedClears(dst_vaddr, size);
 		std::memmove(reinterpret_cast<void*>(dst_vaddr), reinterpret_cast<const void*>(src_vaddr), size);
 		return;
 	}

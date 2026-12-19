@@ -478,6 +478,7 @@ bool TextureCache::ReleaseIdleImages(GuestRange requested, uint64_t size) {
 		}
 		released_size += image->AccountedSize();
 		released.push_back(id);
+		KeepEvictedClear(id);
 		FreeImage(id);
 	}
 	if (released.empty()) {
@@ -510,6 +511,13 @@ void TextureCache::RegisterImage(ImageId id) {
 	}
 	ForEachPage(image.info.data.address, image.info.data.size, [this, id](uint64_t page) {
 		m_image_page_table[page].push_back(id);
+	});
+	EraseEvictedClears(image.info.data);
+	std::erase_if(m_evicted_clears, [&](const auto& entry) {
+		const auto& depth = entry.second.depth;
+		return depth != image.info.data &&
+		       ImageRangeOverlaps(depth.address, depth.size, image.info.data.address,
+		                          image.info.data.size);
 	});
 	image.registered = true;
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
@@ -803,6 +811,37 @@ void TextureCache::FreeImage(ImageId id) {
 		image.ClearGpuModified();
 	}
 	DeleteImage(id);
+}
+
+void TextureCache::KeepEvictedClear(ImageId id) {
+	const auto& image    = m_slot_images[id];
+	const auto& htile    = image.info.metadata.range;
+	const auto  metadata = m_surface_metas.find(htile.address);
+	if (metadata == m_surface_metas.end() || metadata->second.owner != id ||
+	    metadata->second.type != MetaDataInfo::Type::HTile || htile.size == 0) {
+		return;
+	}
+	if (FindImagesInRegion(htile.address, htile.size, false).empty()) {
+		EraseEvictedClears(htile);
+		m_evicted_clears[htile.address] = {image.info.data, htile, metadata->second.clear_mask};
+	}
+}
+
+void TextureCache::EraseEvictedClears(const GuestRange& htile) {
+	if (htile.size == 0 || m_evicted_clears.empty()) {
+		return;
+	}
+	const auto last  = m_evicted_clears.lower_bound(htile.End());
+	auto       first = m_evicted_clears.lower_bound(htile.address);
+	if (first != m_evicted_clears.begin() && std::prev(first)->second.htile.End() > htile.address) {
+		--first;
+	}
+	m_evicted_clears.erase(first, last);
+}
+
+void TextureCache::DropEvictedClears(uint64_t address, uint64_t size) {
+	std::scoped_lock lock {m_lock};
+	EraseEvictedClears({address, size});
 }
 
 void TextureCache::TouchImage(Image& image) {
@@ -2104,6 +2143,7 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 		image.info.metadata = desc.info.metadata;
 		// Native color metadata must not retain a reused HTile/CMask/FMask clear flag.
 		m_surface_metas.erase(range.address);
+		EraseEvictedClears(range);
 		if (range.size == 0 || desc.info.resources.levels != 1) {
 			return;
 		}
@@ -2701,7 +2741,17 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc) {
 		                                          .clear_mask = image.info.htile_clear_mask});
 		if (inserted) {
 			m_resolve_cache.Invalidate();
+			const auto evicted = m_evicted_clears.find(desc.info.metadata.range.address);
+			// `debug.capy.keep_evicted_clear 0`: a depth image recreated after an eviction starts
+			// as cleared, as before.
+			static Common::DebugFlags::CachedValue keep_evicted("debug.capy.keep_evicted_clear", 1);
+			if (evicted != m_evicted_clears.end() && keep_evicted.Get() != 0 &&
+			    evicted->second.depth == image.info.data &&
+			    evicted->second.htile == desc.info.metadata.range) {
+				metadata->second.clear_mask &= evicted->second.clear_mask;
+			}
 		}
+		EraseEvictedClears(desc.info.metadata.range);
 		metadata->second.owner = id;
 		if (desc.info.metadata.gfx7_htile != 0) {
 			m_has_gfx7_htile.store(true, std::memory_order_relaxed);
@@ -2963,6 +3013,7 @@ void TextureCache::InvalidateMemory(uint64_t address, uint64_t size) {
 	// the edge hash of a maybe-dirty image is taken.
 	(void)MaterializeReadTracked(address, size, GuestRange {address, size});
 	std::scoped_lock lock {m_lock};
+	EraseEvictedClears({address, size});
 	InvalidateCpuAliases(address, size);
 }
 
@@ -3474,6 +3525,7 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 		return;
 	}
 	std::scoped_lock lock {m_lock};
+	EraseEvictedClears({address, size});
 	for (const auto id: FindImagesInRegion(address, size, true)) {
 		auto& image = m_slot_images[id];
 		if (image.info.data.address != address) {
@@ -3837,6 +3889,11 @@ bool TextureCache::UnmapMemory(uint64_t address, uint64_t size, bool keep_conten
 			++metadata;
 		}
 	}
+	EraseEvictedClears({address, size});
+	std::erase_if(m_evicted_clears, [&](const auto& entry) {
+		const auto& depth = entry.second.depth;
+		return ImageRangeOverlaps(depth.address, depth.size, address, size);
+	});
 	// Free every image registered over the unmapped range, PS4 target tails included: their
 	// pages are watched, and the memory behind them is gone.
 	const auto           found = FindImagesInRegion(address, size, false, true);
@@ -3920,6 +3977,7 @@ void TextureCache::RunGarbageCollector() {
 				continue;
 			}
 			--deletions;
+			KeepEvictedClear(id);
 			FreeImage(id);
 			if (m_total_used_memory < m_critical_gc_memory && aggressive) {
 				deletions >>= 2;

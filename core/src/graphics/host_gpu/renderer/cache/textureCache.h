@@ -115,6 +115,8 @@ public:
 	// 0 when no live image does.
 	[[nodiscard]] uint64_t MetaRangeSize(uint64_t address);
 	[[nodiscard]] bool TouchMeta(uint64_t address, uint32_t slice, bool is_clear);
+	// Forgets the clear state kept for evicted depth images whose HTile the range overlaps.
+	void DropEvictedClears(uint64_t address, uint64_t size);
 
 	// With `keep_contents`, records downloads of what the GPU wrote; returns whether the GPU has
 	// to finish before the memory goes away.
@@ -153,6 +155,14 @@ private:
 		uint32_t clear_mask = UINT32_MAX;
 		// The depth image that last acquired this HTile range.
 		ImageId owner;
+	};
+
+	// The HTile clear state of a depth image that was evicted: its next image takes it back
+	// instead of starting as cleared.
+	struct EvictedClear {
+		GuestRange depth;
+		GuestRange htile;
+		uint32_t   clear_mask = 0;
 	};
 
 	struct OverlapResult {
@@ -209,6 +219,8 @@ private:
 	void                      ReleaseDepthFeedbackCopy(ImageId depth_id);
 	void                      ReleaseFirstSampleCopy(ImageId id);
 	void                      FreeImage(ImageId id);
+	void                      KeepEvictedClear(ImageId id);
+	void                      EraseEvictedClears(const GuestRange& htile);
 	void                      TouchImage(Image& image);
 	void                      TrackImage(ImageId id);
 	void                      UntrackImage(ImageId id);
@@ -298,6 +310,7 @@ private:
 	// are created without one (see Image::ViewFormatAllowed).
 	std::unordered_set<uint64_t>                      m_any_view_format;
 	std::map<uint64_t, MetaDataInfo>                  m_surface_metas;
+	std::map<uint64_t, EvictedClear>                  m_evicted_clears;
 	// Set once a PS4 depth target with an HTile is bound (BufferCache::SynchronizeGfx7Htile).
 	std::atomic_bool                                  m_has_gfx7_htile {false};
 	uint64_t                                          m_total_used_memory  = 0;
