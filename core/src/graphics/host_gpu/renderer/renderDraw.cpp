@@ -893,6 +893,12 @@ struct DrawEmitInfo {
 	uint32_t indirect_stride = 0;
 };
 
+// An indirect draw without an index buffer size can ask for far more indices than there are: its
+// index range then ends with the committed guest memory, within a limit.
+static constexpr uint64_t UNBOUNDED_INDEX_SIZE     = uint64_t {1} << 30u;
+static constexpr uint64_t INDEX_SIZE_IF_UNBOUNDED  = uint64_t {256} * 1024 * 1024;
+static constexpr uint64_t INDEX8_SIZE_IF_UNBOUNDED = uint64_t {16} * 1024 * 1024;
+
 struct DrawIndexBufferSource {
 	uint64_t      address   = 0;
 	const void*   host_data = nullptr;
@@ -1484,8 +1490,7 @@ static void EmitDrawPrimitives(const HW::UserConfig& ucfg, vk::CommandBuffer vk_
 			}
 			break;
 		case Prospero::PrimitiveType::kQuadListLegacy:
-			EXIT_NOT_IMPLEMENTED((draw.index_count & 0x3u) != 0);
-			for (uint32_t i = 0; i < draw.index_count; i += 4) {
+			for (uint32_t i = 0; i < (draw.index_count & ~0x3u); i += 4) {
 				if (draw.IsIndexed()) {
 					vk_buffer.drawIndexed(4, draw.instance_count, i, emit.vertex_offset,
 					                      emit.first_instance);
@@ -2554,22 +2559,35 @@ void RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 			break;
 		default: EXIT("unknown index_type_and_size: %u\n", args.index_type_and_size);
 	}
-	index_source.size = static_cast<uint64_t>(args.index_count) * index_source.guest_element_size;
+	auto index_count  = args.index_count;
+	index_source.size = static_cast<uint64_t>(index_count) * index_source.guest_element_size;
+	if (args.offset_source == DrawOffsetSource::IndirectArgs &&
+	    index_source.size >= UNBOUNDED_INDEX_SIZE) {
+		index_source.size = Libs::LibKernel::Memory::ClampRangeSize(
+		    index_source.address, index_source.guest_element_size == 1 ? INDEX8_SIZE_IF_UNBOUNDED
+		                                                               : INDEX_SIZE_IF_UNBOUNDED);
+		index_count = static_cast<uint32_t>(index_source.size / index_source.guest_element_size);
+		if (index_count == 0) {
+			Common::DebugFlags::FrameTrace("  skipped: no index memory");
+			ResetBindings();
+			return;
+		}
+	}
 	const bool primitive_restart = ResolvePrimitiveRestart(buffer, index_source);
 
 	std::vector<uint16_t> expanded_indices;
 	if (index_source.guest_element_size == 1) {
 		EXIT_NOT_IMPLEMENTED(args.index_addr == nullptr);
 		const auto* src = static_cast<const uint8_t*>(args.index_addr);
-		expanded_indices.resize(args.index_count);
-		for (uint32_t i = 0; i < args.index_count; i++) {
+		expanded_indices.resize(index_count);
+		for (uint32_t i = 0; i < index_count; i++) {
 			expanded_indices[i] = primitive_restart && src[i] == 0xffu ? 0xffffu : src[i];
 		}
 		index_source.host_data = expanded_indices.data();
 		index_source.size      = expanded_indices.size() * sizeof(uint16_t);
 	}
 
-	const DrawCallInfo draw {CommandBufferDebugOp::DrawIndex, args.index_count,
+	const DrawCallInfo draw {CommandBufferDebugOp::DrawIndex, index_count,
 	                        args.instance_count, args.first_instance,
 	                        args.indirect_vertex_sgpr, args.indirect_instance_sgpr};
 	DrawRenderState state {};

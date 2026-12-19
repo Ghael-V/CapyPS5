@@ -2137,7 +2137,9 @@ void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_coun
 
 		const uint32_t index_count =
 		    (m_index_buffer_size != 0
-		         ? std::min(args.index_count_per_instance, m_index_buffer_size)
+		         ? std::min(args.index_count_per_instance,
+		                    m_index_buffer_size -
+		                        std::min(args.start_index_location, m_index_buffer_size))
 		         : args.index_count_per_instance);
 		if (GraphicsRunDebugDumpEnabled() && index_count != args.index_count_per_instance) {
 			static std::atomic<uint32_t> log_count {0};
