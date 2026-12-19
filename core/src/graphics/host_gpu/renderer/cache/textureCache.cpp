@@ -2419,9 +2419,20 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 		int32_t view_mip   = -1;
 		int32_t view_layer = -1;
 		if (!result) {
+			// Of two arrays that overlap by some layers, the one that starts at the requested
+			// address is the one the guest uses now: it resolves first.
+			const auto starts_here = [&](ImageId id) {
+				const auto& array = m_slot_images[id].info;
+				return array.resources.layers > desc.info.resources.layers &&
+				       desc.info.data.address == array.data.address && desc.info.SliceOf(array, 0) == 0;
+			};
+			std::vector<ImageId> ordered(candidates.begin(), candidates.end());
+			if (ordered.size() > 1) {
+				std::stable_partition(ordered.begin(), ordered.end(), starts_here);
+			}
 			// Later candidates resolve against a view's container and keep its layout, so
 			// only a new view replaces the view's mip and layer.
-			for (const auto candidate: candidates) {
+			for (const auto candidate: ordered) {
 				const auto& merged_info = result ? m_slot_images[result].info : desc.info;
 				const auto  overlap =
 				    ResolveOverlap(merged_info, desc.type, candidate, result, exact_format);
