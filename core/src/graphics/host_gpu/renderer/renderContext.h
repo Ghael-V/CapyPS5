@@ -76,7 +76,8 @@ public:
 
 private:
 	bool UnmapNeedsGpu(uint64_t vaddr, uint64_t size, bool discard);
-	void UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard);
+	bool UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard);
+	void FinishForUnmap();
 
 	struct InterruptEqRegistration {
 		LibKernel::EventQueue::KernelEqueue eq       = LibKernel::EventQueue::KERNEL_EQUEUE_INVALID;

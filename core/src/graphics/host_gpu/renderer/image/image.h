@@ -11,6 +11,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/image/imageInfo.h"
 
+#include <algorithm>
 #include <compare>
 #include <limits>
 #include <optional>
@@ -142,7 +143,11 @@ public:
 	}
 
 	[[nodiscard]] bool IsGpuModified() const noexcept { return m_gpu_modified; }
-	void               MarkGpuModified() noexcept { m_gpu_modified = true; }
+	void               MarkGpuModified(uint64_t write) noexcept {
+		m_gpu_modified   = true;
+		m_last_gpu_write = std::max(m_last_gpu_write, write);
+	}
+	[[nodiscard]] uint64_t LastGpuWrite() const noexcept { return m_last_gpu_write; }
 	void               ClearGpuModified() noexcept { m_gpu_modified = false; }
 
 	[[nodiscard]] bool IsBufferModified() const noexcept { return m_buffer_modified; }
@@ -252,6 +257,7 @@ private:
 	bool              m_cpu_dirty        = false;
 	bool              m_maybe_cpu_dirty  = false;
 	bool              m_maybe_hash_valid = false;
+	uint64_t          m_last_gpu_write  = 0;
 	bool              m_gpu_modified     = false;
 	bool              m_buffer_modified  = false;
 };

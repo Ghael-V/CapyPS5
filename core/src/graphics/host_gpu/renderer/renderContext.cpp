@@ -160,11 +160,11 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size, bool discard) {
 	}
 	const auto unmap = [this, vaddr, size, discard] {
 		if (m_command_scheduler.Active() && UnmapNeedsGpu(vaddr, size, discard)) {
-			const auto tick = m_command_scheduler.CurrentTick();
-			m_command_scheduler.Finish();
-			m_command_scheduler.WaitPriorityOperations(tick);
+			FinishForUnmap();
 		}
-		UnmapRangeNow(vaddr, size, discard);
+		if (UnmapRangeNow(vaddr, size, discard)) {
+			FinishForUnmap();
+		}
 	};
 	// Shutdown still owns the GPU while queued rendering drains, but its command lane no
 	// longer accepts external work. Use the guest GPU's state for the teardown route.
@@ -210,14 +210,22 @@ bool RenderContext::UnmapNeedsGpu(uint64_t vaddr, uint64_t size, bool discard) {
 	return needs_gpu || pending;
 }
 
-void RenderContext::UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard) {
+void RenderContext::FinishForUnmap() {
+	const auto tick = m_command_scheduler.CurrentTick();
+	m_command_scheduler.Finish();
+	m_command_scheduler.WaitPriorityOperations(tick);
+}
+
+// Returns whether image downloads into the range have to land (FinishForUnmap) before it goes.
+bool RenderContext::UnmapRangeNow(uint64_t vaddr, uint64_t size, bool discard) {
 	if (discard) {
 		m_buffer_cache.DiscardGpuWrites(vaddr, size);
 	}
 	m_buffer_cache.InvalidateMemory(vaddr, size);
-	m_texture_cache.UnmapMemory(vaddr, size);
+	const bool downloads = m_texture_cache.UnmapMemory(vaddr, size, !discard);
 	std::lock_guard lock(m_mapped_ranges_mutex);
 	m_mapped_ranges.Subtract(vaddr, size);
+	return downloads;
 }
 
 RangeSet RenderContext::UnmapMemoryBatch(const RangeSet& ranges) {
@@ -244,11 +252,15 @@ RangeSet RenderContext::UnmapMemoryBatch(const RangeSet& ranges) {
 			needs_gpu = needs_gpu || UnmapNeedsGpu(begin, end - begin, false);
 		});
 		if (m_command_scheduler.Active() && needs_gpu) {
-			const auto tick = m_command_scheduler.CurrentTick();
-			m_command_scheduler.Finish();
-			m_command_scheduler.WaitPriorityOperations(tick);
+			FinishForUnmap();
 		}
-		mapped.ForEach([&](uint64_t begin, uint64_t end) { UnmapRangeNow(begin, end - begin, false); });
+		bool downloads = false;
+		mapped.ForEach([&](uint64_t begin, uint64_t end) {
+			downloads |= UnmapRangeNow(begin, end - begin, false);
+		});
+		if (downloads) {
+			FinishForUnmap();
+		}
 	};
 	if (m_gpu == nullptr || m_gpu->IsStopping()) {
 		unmap();

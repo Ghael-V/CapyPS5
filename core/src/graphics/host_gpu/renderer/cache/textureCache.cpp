@@ -1281,7 +1281,7 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		destination.CopyImageWithBuffer(source, copy_buffer, m_tiler);
 	}
 	if (source.IsGpuModified()) {
-		destination.MarkGpuModified();
+		destination.MarkGpuModified(source.LastGpuWrite());
 		if (source.IsReadTracked()) {
 			TrackImageRead(destination_id);
 		} else {
@@ -1306,7 +1306,7 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 		destination.CopyMip(source, mip, layer);
 	}
 	if (source.IsGpuModified()) {
-		destination.MarkGpuModified();
+		destination.MarkGpuModified(source.LastGpuWrite());
 		if (source.IsReadTracked()) {
 			TrackImageRead(destination_id);
 		} else {
@@ -1335,7 +1335,7 @@ void TextureCache::CopyImageMipTail(ImageId destination_id, ImageId source_id, u
 		    {static_cast<int32_t>(mip.tail_x), static_cast<int32_t>(mip.tail_y), 0});
 	}
 	if (source.IsGpuModified()) {
-		destination.MarkGpuModified();
+		destination.MarkGpuModified(source.LastGpuWrite());
 		if (source.IsReadTracked()) {
 			TrackImageRead(destination_id);
 		} else {
@@ -2616,7 +2616,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 		}
 	}
 	if (desc.type == BindingType::Storage) {
-		image.MarkGpuModified();
+		image.MarkGpuModified(++m_gpu_writes);
 		image.gpu_write_serial = ++m_gpu_write_serial;
 	}
 	if (!image.info.data.Empty()) {
@@ -2658,7 +2658,7 @@ vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) 
 		EXIT("TextureCache: color target requires rediscovery before final acquisition\n");
 	}
 	TouchImage(image);
-	image.MarkGpuModified();
+	image.MarkGpuModified(++m_gpu_writes);
 	image.gpu_write_serial    = ++m_gpu_write_serial;
 	image.usage.render_target = true;
 	RefreshImage(id);
@@ -2677,7 +2677,7 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc) {
 		EXIT("TextureCache: depth target requires rediscovery before final acquisition\n");
 	}
 	TouchImage(image);
-	image.MarkGpuModified();
+	image.MarkGpuModified(++m_gpu_writes);
 	image.usage.depth_target = true;
 	if (desc.info.HasStencil()) {
 		const auto layers = image.info.resources.layers;
@@ -2751,7 +2751,7 @@ void TextureCache::CommitGpuWrite(ImageId id, Image& image) {
 	if (image.IsCpuDirty()) {
 		image.RefreshComplete();
 	}
-	image.MarkGpuModified();
+	image.MarkGpuModified(++m_gpu_writes);
 	QueueReadTrack(id, image);
 }
 
@@ -3823,7 +3823,7 @@ bool TextureCache::IsRegionRegistered(uint64_t address, uint64_t size) {
 	return !FindImagesInRegion(address, size, false, true).empty();
 }
 
-void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
+bool TextureCache::UnmapMemory(uint64_t address, uint64_t size, bool keep_contents) {
 	if (!GuestRange {address, size}.Valid()) {
 		EXIT("TextureCache: invalid unmap range\n");
 	}
@@ -3838,14 +3838,41 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
 	}
 	// Free every image registered over the unmapped range, PS4 target tails included: their
 	// pages are watched, and the memory behind them is gone.
-	auto images = FindImagesInRegion(address, size, false, true);
+	const auto           found = FindImagesInRegion(address, size, false, true);
+	std::vector<ImageId> images(found.begin(), found.end());
+	// Direct memory keeps its contents while unmapped, so what the GPU wrote goes to guest memory
+	// first, the oldest write first where images overlap. `setprop debug.capy.unmap_image_writeback
+	// 0` drops it.
+	static Common::DebugFlags::CachedValue writeback("debug.capy.unmap_image_writeback", 1);
+	const bool save = keep_contents && writeback.Get() != 0 && m_scheduler.Active();
+	if (save) {
+		std::stable_sort(images.begin(), images.end(), [&](ImageId left, ImageId right) {
+			return m_slot_images[left].LastGpuWrite() < m_slot_images[right].LastGpuWrite();
+		});
+	}
+	bool downloads = false;
 	for (const auto id: images) {
 		auto owner = m_slot_images.try_get(id);
 		if (owner == nullptr) {
 			continue;
 		}
+		if (save && owner->registered && !owner->depth_id && owner->IsGpuModified()) {
+			if (owner->IsMaybeCpuDirty() && !owner->IsDefinitelyCpuDirty() &&
+			    !owner->NeedsMaybeCpuHash()) {
+				TrackImage(id);
+				if (owner->IsMaybeCpuDirty()) {
+					(void)owner->ResolveMaybeCpuHash(owner->HashGuestEdges());
+				}
+			}
+			MarkDirtyIfEdgesModified(*owner);
+			// As in the GC: the gfx10 tiler cannot write back tiled PS4 (gfx7) layouts.
+			const bool gfx7_tiled = owner->info.IsTiled() && (owner->info.gfx7_micro_pitch != 0 ||
+			                                                  owner->info.gfx7_guest_size != 0);
+			downloads |= !gfx7_tiled && DownloadImageMemory(id);
+		}
 		FreeImage(id);
 	}
+	return downloads;
 }
 
 void TextureCache::RunGarbageCollector() {

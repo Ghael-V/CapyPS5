@@ -116,7 +116,9 @@ public:
 	[[nodiscard]] uint64_t MetaRangeSize(uint64_t address);
 	[[nodiscard]] bool TouchMeta(uint64_t address, uint32_t slice, bool is_clear);
 
-	void UnmapMemory(uint64_t address, uint64_t size);
+	// With `keep_contents`, records downloads of what the GPU wrote; returns whether the GPU has
+	// to finish before the memory goes away.
+	[[nodiscard]] bool UnmapMemory(uint64_t address, uint64_t size, bool keep_contents);
 	void ProcessDownloadImages();
 	// A GL2 writeback makes GPU-written images visible to the CPU: arms on-demand read watchers
 	// (debug.capy.image_readback). Returns whether a download was recorded.
@@ -307,6 +309,7 @@ private:
 	uint64_t         m_gc_tick                = 0;
 	mutable uint32_t m_image_query_epoch      = 0;
 	uint64_t         m_gpu_write_serial       = 0;
+	uint64_t         m_gpu_writes             = 0; // Every GPU write, depth included.
 	bool             m_readback_linear_images = false;
 
 	friend struct TextureCacheTestAccess;
