@@ -671,6 +671,14 @@
    "description": "How shaders discard pixels: 0 OpKill, 1 OpTerminateInvocation, 2 OpDemoteToHelperInvocation."
   },
   {
+   "key": "lds_wave_order",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Keep the order in which the lanes of one wave use their shared memory in compute shaders. On by default: without it some games show colored or black speckles. Off if a game became slower."
+  },
+  {
    "key": "link_loose_exports",
    "tier": "risky",
    "type": "bool",

@@ -24,6 +24,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -117,6 +118,9 @@ struct EmitterState {
 	std::array<uint32_t, 3>                          f32_vector_types {};
 	std::array<uint32_t, IR::NumTessellationAttributes> tess_variables {};
 	uint32_t                                         tess_inner_variable = 0;
+
+	// Shared memory accesses that need a fence for the wave in front (FindSharedOrderFences).
+	std::unordered_set<const IR::Inst*>              shared_order_fences;
 
 	uint32_t                                         lane_count              = 1;
 	uint32_t                                         lane_half               = 0;
