@@ -278,6 +278,7 @@ private:
 	void               CopyImage(ImageId destination, ImageId source);
 	[[nodiscard]] ImageId AssociateStencil(ImageId depth, GuestRange stencil);
 	// `corner`: source is larger than the level; its top-left corner is copied.
+	void                      CopyStencilPlane(ImageId destination_id, ImageId plane_id);
 	void CopyImageMip(ImageId destination, ImageId source, uint32_t mip, uint32_t layer, bool corner = false);
 	// Copies each tail level of one layer from a view of its whole mip-tail block.
 	void CopyImageMipTail(ImageId destination, ImageId source, uint32_t layer);

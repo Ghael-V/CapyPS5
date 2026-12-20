@@ -1268,7 +1268,55 @@ static bool CanCopyDepthAspectToColor(vk::Format depth, vk::Format color) {
 	}
 }
 
+// A stencil plane record has no image of its own: its bytes are in the depth image that owns it.
+void TextureCache::CopyStencilPlane(ImageId destination_id, ImageId plane_id) {
+	RefreshImage(plane_id);
+	auto& destination = m_slot_images[destination_id];
+	auto& plane       = m_slot_images[plane_id];
+	auto& depth       = m_slot_images[plane.depth_id];
+	if (!plane.SafeToDownload() || depth.backing.samples != 1 || destination.backing.samples != 1 ||
+	    destination.info.bytes_per_block != 1 ||
+	    ImageViewOps::DepthAspectMask(depth.backing.format) == vk::ImageAspectFlagBits::eDepth) {
+		return;
+	}
+	const auto linear = m_tiler.GetScratchBuffer(plane.info.LinearSize());
+	auto       reads  = plane.info.BufferCopies(linear.offset);
+	std::vector<vk::BufferImageCopy> writes;
+	for (auto& read: reads) {
+		const auto mip   = read.imageSubresource.mipLevel;
+		const auto layer = read.imageSubresource.baseArrayLayer;
+		if (mip < destination.backing.mip_levels && layer < destination.backing.layers) {
+			const auto& extent                = destination.info.extent;
+			auto&       write                 = writes.emplace_back(read);
+			write.imageSubresource.aspectMask = destination.info.IsDepth()
+			                                        ? vk::ImageAspectFlagBits::eStencil
+			                                        : vk::ImageAspectFlagBits::eColor;
+			write.imageSubresource.layerCount =
+			    std::min(read.imageSubresource.layerCount, destination.backing.layers - layer);
+			write.imageExtent.width =
+			    std::min(read.imageExtent.width, std::max(extent.width >> mip, 1u));
+			write.imageExtent.height =
+			    std::min(read.imageExtent.height, std::max(extent.height >> mip, 1u));
+		}
+		read.imageSubresource.baseArrayLayer += plane.stencil_subresources.base_layer;
+	}
+	if (writes.empty()) {
+		return;
+	}
+	TrackImage(destination_id);
+	PrepareImageCopy(destination);
+	depth.Download(reads, linear.buffer, linear.offset, linear.size);
+	destination.Upload(writes, linear.buffer, linear.offset, linear.size);
+	destination.MarkGpuModified(plane.LastGpuWrite());
+	destination.ClearBufferModified();
+	QueueReadTrack(destination_id, destination);
+}
+
 void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
+	if (m_slot_images[source_id].depth_id && !m_slot_images[destination_id].depth_id) {
+		CopyStencilPlane(destination_id, source_id);
+		return;
+	}
 	Common::DebugFlags::FrameTrace("  tc %s id=%u addr=0x%llx", "copy-to", static_cast<uint32_t>(destination_id.index),
 	                               static_cast<unsigned long long>(m_slot_images[destination_id].info.data.address));
 	RefreshCopySource(source_id);
