@@ -390,6 +390,7 @@ void RenderExecutor::ResolveRenderDepthTarget(CommandBuffer& buffer, RenderDepth
 	if (!reused) {
 		r.desc = MakeDepthTargetDesc(buffer, z);
 	}
+	r.guest_array_layer       = z.depth_view.slice_start;
 	r.depth_clear_enable      = has_depth && rc.depth_clear_enable;
 	r.depth_load_clear_enable = r.depth_clear_enable;
 	r.depth_clear_value       = hw.GetDepthClearValue();
@@ -479,13 +480,16 @@ bool RenderExecutor::DepthStencilCopy(CommandBuffer& buffer) {
 	auto& scheduler = m_context.GetCommandScheduler();
 	scheduler.EndRendering();
 	const auto command = scheduler.Current().Handle();
-	const ImageSubresourceRange range {read_desc.view_info.base_level, 1,
-	                                  read_desc.view_info.base_layer,
-	                                  read_desc.view_info.layer_count};
+	const ImageSubresourceRange source_range {read_desc.view_info.base_level, 1,
+	                                         read_desc.view_info.base_layer,
+	                                         read_desc.view_info.layer_count};
+	const ImageSubresourceRange destination_range {write_desc.view_info.base_level, 1,
+	                                              write_desc.view_info.base_layer,
+	                                              write_desc.view_info.layer_count};
 	source.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead,
-	               range, command);
+	               source_range, command);
 	destination.Transit(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite,
-	                    range, command);
+	                    destination_range, command);
 	std::array<vk::ImageCopy, 2> regions {};
 	uint32_t                   count = 0;
 	for (const auto aspect: {vk::ImageAspectFlagBits::eDepth, vk::ImageAspectFlagBits::eStencil}) {
@@ -494,9 +498,10 @@ bool RenderExecutor::DepthStencilCopy(CommandBuffer& buffer) {
 			continue;
 		}
 		auto& region = regions[count++];
-		region.srcSubresource = {aspect, range.base_level, range.base_layer,
-		                         range.layer_count};
-		region.dstSubresource = region.srcSubresource;
+		region.srcSubresource = {aspect, source_range.base_level, source_range.base_layer,
+		                         source_range.layer_count};
+		region.dstSubresource = {aspect, destination_range.base_level,
+		                         destination_range.base_layer, destination_range.layer_count};
 		region.extent = write_desc.info.extent;
 	}
 	Common::DebugFlags::LogDepthWrite("DepthCopy", destination.track_addr);

@@ -26,6 +26,7 @@ inline constexpr bool depth_htile_stencil_acceleration_compatible(bool has_stenc
 struct RenderDepthInfo {
 	// Discovery keeps guest image information but can remap the view into a larger cache image.
 	TextureCache::ImageDesc     desc;
+	uint32_t                    guest_array_layer        = 0;
 	bool                        depth_clear_enable       = false;
 	bool                        depth_load_clear_enable  = false;
 	float                       depth_clear_value        = 0.0f;

@@ -670,10 +670,10 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		}
 		const bool meta_clear =
 		    metadata.kind == ImageMetadataKind::Htile &&
-		    cache.IsMetaCleared(metadata.range.address, depth.desc.view_info.base_layer);
+		    cache.IsMetaCleared(metadata.range.address, depth.guest_array_layer);
 		depth.depth_load_clear_enable = depth.depth_clear_enable || meta_clear;
 		if (meta_clear &&
-		    !cache.TouchMeta(metadata.range.address, depth.desc.view_info.base_layer, false)) {
+		    !cache.TouchMeta(metadata.range.address, depth.guest_array_layer, false)) {
 			EXIT("failed to consume HTile clear state\n");
 		}
 		EXIT_IF(image_view == nullptr ||

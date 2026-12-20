@@ -2508,6 +2508,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			result = promoted_id;
 		}
 		if (!result) {
+			view_mip       = -1;
+			view_layer     = -1;
 			result         = InsertImage(desc.info, ChooseScale(desc));
 			auto& inserted = m_slot_images[result];
 			if (m_buffer_cache.HasGpuDirtyBytes(inserted.info.data.address,
@@ -2524,7 +2526,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			desc.view_info.base_level = static_cast<uint32_t>(view_mip);
 		}
 		if (view_layer >= 0) {
-			desc.view_info.base_layer = static_cast<uint32_t>(view_layer);
+			// The view names a layer of the guest's array, which starts at view_layer of the image.
+			desc.view_info.base_layer += static_cast<uint32_t>(view_layer);
 		}
 		image.tick_accessed_last = m_scheduler.CurrentTick();
 		TouchImage(image);
