@@ -88,6 +88,10 @@ constexpr int32_t NGS2_ERROR_INVALID_VOICE_OUTPUT_INDEX =
     static_cast<int32_t>(0x804a8357u);
 constexpr int32_t NGS2_ERROR_INVALID_VOICE_PARAM_ID =
     static_cast<int32_t>(0x804a835au);
+constexpr int32_t NGS2_ERROR_INVALID_VOICE_HANDLE =
+    static_cast<int32_t>(0x804a8203u);
+constexpr int32_t NGS2_ERROR_NULL_PARAM_LIST =
+    static_cast<int32_t>(0x804a8360u);
 constexpr int32_t NGS2_ERROR_INVALID_VOICE_CONTROL_SIZE =
     static_cast<int32_t>(0x804a8361u);
 constexpr int32_t NGS2_ERROR_INVALID_VOICE_CONTROL_ID =
@@ -4121,8 +4125,12 @@ int KYTY_SYSV_ABI Ngs2RackGetInfo(uintptr_t rack_handle, Ngs2RackInfo* info, siz
 int KYTY_SYSV_ABI Ngs2VoiceControl(uintptr_t voice_handle, const Ngs2VoiceParamHeader* param_list) {
 	PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(param_list == nullptr);
-	EXIT_NOT_IMPLEMENTED(voice_handle == 0);
+	if (param_list == nullptr) {
+		return NGS2_ERROR_NULL_PARAM_LIST;
+	}
+	if (voice_handle == 0) {
+		return NGS2_ERROR_INVALID_VOICE_HANDLE;
+	}
 
 	auto* voice = reinterpret_cast<Ngs2VoiceInternal*>(voice_handle);
 
@@ -4553,6 +4561,9 @@ struct Ngs2VoiceCommand {
 
 int KYTY_SYSV_ABI Ngs2VoiceRunCommands(uintptr_t voice_handle, const void* commands,
                                        size_t num_commands) {
+	if (voice_handle == 0) {
+		return NGS2_ERROR_INVALID_VOICE_HANDLE;
+	}
 	auto*             voice = reinterpret_cast<Ngs2VoiceInternal*>(voice_handle);
 	Common::LockGuard lock(voice->rack->ngs->mutex);
 	const auto*       params = static_cast<const Ngs2VoiceCommand*>(commands);
@@ -4598,8 +4609,7 @@ struct Ngs2VoicePortInfo {
 };
 static_assert(sizeof(Ngs2VoicePortInfo) == 24);
 
-constexpr int32_t NGS2_ERROR_INVALID_VOICE_HANDLE = static_cast<int32_t>(0x804a0230u);
-constexpr int32_t NGS2_ERROR_INVALID_VOICE_PORT   = static_cast<int32_t>(0x804a0235u);
+constexpr int32_t NGS2_ERROR_INVALID_VOICE_PORT = static_cast<int32_t>(0x804a0235u);
 
 // Animal Well queries where each voice sends its output.
 int KYTY_SYSV_ABI Ngs2VoiceGetPortInfo(uintptr_t voice_handle, uint32_t port, Ngs2VoicePortInfo* info) {
@@ -4743,7 +4753,9 @@ int KYTY_SYSV_ABI Ngs2VoiceGetState(uintptr_t voice_handle, Ngs2VoiceState* stat
 int KYTY_SYSV_ABI Ngs2VoiceGetStateFlags(uintptr_t voice_handle, uint32_t* state_flags) {
 	PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(voice_handle == 0);
+	if (voice_handle == 0) {
+		return NGS2_ERROR_INVALID_VOICE_HANDLE;
+	}
 	if (state_flags == nullptr) {
 		return NGS2_ERROR_INVALID_OUT_ADDRESS;
 	}
@@ -4764,7 +4776,10 @@ int KYTY_SYSV_ABI Ngs2VoiceQueryInfo(uintptr_t voice_handle, uint32_t query_id, 
 	struct SetupInfo {
 		uint32_t channels, flags;
 	};
-	EXIT_NOT_IMPLEMENTED(voice_handle == 0 || info == nullptr);
+	if (voice_handle == 0) {
+		return NGS2_ERROR_INVALID_VOICE_HANDLE;
+	}
+	EXIT_NOT_IMPLEMENTED(info == nullptr);
 	EXIT_NOT_IMPLEMENTED(query_id != 0x4001 || info_size != sizeof(SetupInfo));
 
 	auto* voice = reinterpret_cast<Ngs2VoiceInternal*>(voice_handle);
