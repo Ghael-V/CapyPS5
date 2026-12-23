@@ -540,7 +540,7 @@ static void ps_check(const HW::PsStageRegisters& ps, const HW::ShaderRegisters& 
 	    0x00000702u | ps_input_linear_center | ps_input_pos_w | ps_input_front_face;
 	EXIT_NOT_IMPLEMENTED((sh.ps_input_ena & ~supported_ps_input_bits) != 0);
 	EXIT_NOT_IMPLEMENTED((sh.ps_input_addr & ~supported_ps_input_bits) != 0);
-	EXIT_NOT_IMPLEMENTED(sh.ps_input_ena != sh.ps_input_addr);
+	EXIT_NOT_IMPLEMENTED((sh.ps_input_ena & ~sh.ps_input_addr) != 0);
 	// EXIT_NOT_IMPLEMENTED(ps.m_spiPsInControl != 0x00000000);
 	constexpr uint32_t baryc_persp_mask =
 	    0x00000003u | 0x00000030u | 0x00000300u | 0x00003000u;
@@ -744,7 +744,7 @@ static uint32_t ShaderCalcPsSystemInputBase(const HW::ShaderRegisters& regs) {
 
 	EXIT_NOT_IMPLEMENTED((regs.ps_input_ena & ~supported_ps_input_bits) != 0);
 	EXIT_NOT_IMPLEMENTED((regs.ps_input_addr & ~supported_ps_input_bits) != 0);
-	EXIT_NOT_IMPLEMENTED(regs.ps_input_ena != regs.ps_input_addr);
+	EXIT_NOT_IMPLEMENTED((regs.ps_input_ena & ~regs.ps_input_addr) != 0);
 
 	const uint32_t inputs = regs.ps_input_addr;
 	uint32_t       reg    = 0;
@@ -858,10 +858,10 @@ static void ShaderGetStaticInputInfoPS(
 		ps_info.ps_perspective_sample_vgpr = 0;
 	}
 	if ((active_inputs & 0x00000002u) != 0) {
-		ps_info.ps_perspective_center_vgpr = (active_inputs & 0x00000001u) != 0 ? 2u : 0u;
+		ps_info.ps_perspective_center_vgpr = 2u * std::popcount(sh.ps_input_addr & 0x1u);
 	}
 	if ((active_inputs & 0x00000004u) != 0) {
-		ps_info.ps_perspective_centroid_vgpr = 2u * std::popcount(active_inputs & 0x3u);
+		ps_info.ps_perspective_centroid_vgpr = 2u * std::popcount(sh.ps_input_addr & 0x3u);
 	}
 	for (uint32_t i = 0; i < data.num_input_semantics && i < ps_info.input_num && i < 32u; i++) {
 		const auto& semantic = data.input_semantics[i];
@@ -869,6 +869,7 @@ static void ShaderGetStaticInputInfoPS(
 			ps_info.custom_interpolation_mask |= 1u << i;
 		}
 	}
+	ps_info.ps_unloaded_system_inputs    = (sh.ps_input_addr & ~sh.ps_input_ena) >> 8u;
 	ps_info.ps_pos_x                     = (active_inputs & 0x00000100u) != 0;
 	ps_info.ps_pos_y                     = (active_inputs & 0x00000200u) != 0;
 	ps_info.ps_pos_z                     = (active_inputs & 0x00000400u) != 0;
@@ -1018,6 +1019,7 @@ void BuildStageStaticKey(const ShaderPixelInputInfo& info, std::vector<uint32_t>
 	key.push_back(info.input_num);
 	key.push_back(info.wave_size);
 	key.push_back(info.ps_system_input_base);
+	key.push_back(info.ps_unloaded_system_inputs);
 	key.push_back(info.custom_interpolation_mask);
 	key.push_back(info.ps_perspective_center_vgpr);
 	key.push_back(info.ps_perspective_sample_vgpr);
@@ -1914,6 +1916,7 @@ void ShaderDbgDumpInputInfo(const ShaderPixelInputInfo& info) {
 
 	LOGF("\t input_num            = %u\n"
 	     "\t ps_system_input_base = %u\n"
+	     "\t ps_unloaded_system_inputs = 0x%08" PRIx32 "\n"
 	     "\t custom_interpolation_mask = 0x%08" PRIx32 "\n"
 	     "\t ps_perspective_center_vgpr = %" PRIu32 "\n"
 	     "\t ps_perspective_sample_vgpr = %" PRIu32 "\n"
@@ -1929,7 +1932,8 @@ void ShaderDbgDumpInputInfo(const ShaderPixelInputInfo& info) {
 	     "\t ps_pixel_kill_enable = %s\n"
 	     "\t ps_early_z           = %s\n"
 	     "\t ps_execute_on_noop   = %s\n",
-	     info.input_num, info.ps_system_input_base, info.custom_interpolation_mask,
+	     info.input_num, info.ps_system_input_base, info.ps_unloaded_system_inputs,
+	     info.custom_interpolation_mask,
 	     info.ps_perspective_center_vgpr, info.ps_perspective_sample_vgpr,
 	     info.ps_perspective_centroid_vgpr,
 	     info.ps_pos_x ? "true" : "false",
