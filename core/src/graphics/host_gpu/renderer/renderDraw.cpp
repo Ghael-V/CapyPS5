@@ -1197,7 +1197,7 @@ bool PrefetchDrawPrograms(RenderContext& context, const HW::Context& ctx, const 
 	std::array<Prospero::ColorComponentMapping, RENDER_COLOR_ATTACHMENTS_MAX> target_export_mapping {};
 	for (uint32_t slot = 0; slot < RENDER_COLOR_ATTACHMENTS_MAX; slot++) {
 		const auto& rt = ctx.GetRenderTarget(slot);
-		if ((color_output_mask & (1u << slot)) != 0 && rt.base.addr != 0) {
+		if ((color_output_mask & (1u << slot)) != 0 && rt.Bound()) {
 			target_export_mapping[slot] =
 			    TextureGetRenderTargetFormat(rt.info.format, rt.info.channel_type, rt.info.channel_order)
 			        .export_mapping;
@@ -1233,7 +1233,7 @@ static void RefreshShaders(CommandBuffer& buffer, const DrawCallInfo& draw,
 	    target_export_mapping {};
 	for (uint32_t slot = 0; slot < RENDER_COLOR_ATTACHMENTS_MAX; slot++) {
 		const auto& rt = ctx.GetRenderTarget(slot);
-		if ((color_output_mask & (1u << slot)) != 0 && rt.base.addr != 0) {
+		if ((color_output_mask & (1u << slot)) != 0 && rt.Bound()) {
 			target_export_mapping[slot] =
 			    TextureGetRenderTargetFormat(rt.info.format, rt.info.channel_type,
 			                                 rt.info.channel_order)
@@ -2721,7 +2721,7 @@ bool RenderExecutor::ResolveColorTargets(CommandBuffer& buffer, uint32_t render_
 
 	const auto& src_rt = hw.GetRenderTarget(0);
 	const auto& dst_rt = hw.GetRenderTarget(1);
-	if (src_rt.base.addr == 0 || dst_rt.base.addr == 0) {
+	if (!src_rt.Bound() || !dst_rt.Bound()) {
 		return false;
 	}
 

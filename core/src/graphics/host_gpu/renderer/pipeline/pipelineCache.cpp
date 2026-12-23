@@ -1352,7 +1352,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			const auto slot = ShaderPixelExportTarget(pixel_info.target_shader_mask, i);
 			if (pixel_info.target_output_mode[i] == 0 || slot >= 8u) continue;
 			const auto& rt = context.GetRenderTarget(slot);
-			if (rt.base.addr == 0) continue;
+			if (!rt.Bound()) continue;
 			if (rt.info.channel_type == Prospero::ChannelType::kUInt) {
 				pixel_info.target_uint_mask |= 1u << i;
 			} else if (rt.info.channel_type == Prospero::ChannelType::kSInt) {
