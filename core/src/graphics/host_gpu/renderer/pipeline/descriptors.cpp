@@ -1182,7 +1182,8 @@ void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
 			static Common::DebugFlags::CachedValue zero_stride_payload("debug.capy.zero_stride_payload", 1);
 			auto size = zero_stride_payload.Get() != 0 ? BufferBindingSize(metadata, descriptor)
 			                                           : descriptor.GetSize();
-			if (address == 0 || size == 0) {
+			size = std::min<uint64_t>(size, GuestRange::Available(address));
+			if (size == 0) {
 				Common::DebugFlags::FrameTrace("    buf[%u] dropped: addr=0x%llx size=%llu records=%u stride=%u",
 				                               resource, static_cast<unsigned long long>(address),
 				                               static_cast<unsigned long long>(size), descriptor.NumRecords(),
