@@ -307,7 +307,11 @@ void CommandScheduler::Shutdown() {
 	m_master.Wait(CurrentTick() - 1);
 	PopPendingOperations();
 	DrainPriorityOperations();
-	m_priority_thread.request_stop();
+	{
+		// Under the mutex: a thread between its check and its sleep would miss the notification.
+		std::lock_guard lock(m_operation_mutex);
+		m_priority_thread.request_stop();
+	}
 	m_operation_available.notify_all();
 	if (m_priority_thread.joinable()) {
 		m_priority_thread.join();
@@ -464,7 +468,8 @@ void CommandScheduler::QueueOperation(Common::UniqueFunction<void>&& operation, 
 		}
 		lock.unlock();
 		if (priority) {
-			m_operation_available.notify_one();
+			// WaitPriorityOperations sleeps on the same condition, so one wake-up could go to it.
+			m_operation_available.notify_all();
 		}
 		return;
 	}
