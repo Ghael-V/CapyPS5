@@ -256,6 +256,9 @@ private:
 	[[nodiscard]] ImageId       ResolveDepthOverlap(const ImageInfo& requested, BindingType binding,
 	                                                ImageId cached);
 	[[nodiscard]] ImageId       ExpandImage(const ImageInfo& info, ImageId source);
+	// The GPU writes the image: frees the textures of other types over its memory, which would keep
+	// what the guest wrote before.
+	void                        FreeWrittenAliases(ImageId written_id);
 	// Replaces `retired` by `replacement` through guest memory when the replacement does not
 	// contain the retired subresources; false when that does not apply (callers copy instead).
 	[[nodiscard]] bool          RetireThroughGuestMemory(ImageId replacement, ImageId retired);

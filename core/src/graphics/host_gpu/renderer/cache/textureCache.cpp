@@ -1606,6 +1606,26 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	const bool safe_to_delete =
 	    current_tick - std::min(current_tick, cached.tick_accessed_last) > NumFramesBeforeRemoval;
 
+	// Textures over memory only the guest wrote need no common image. One of another type, or of
+	// depth, that replaced this one would be uploaded again at each use: games sample one null
+	// texture as all of them, in one draw. FreeWrittenAliases drops them once one is written.
+	// `debug.capy.texture_aliases 0` replaces them again.
+	static Common::DebugFlags::CachedValue texture_aliases("debug.capy.texture_aliases", 1);
+	if (binding == BindingType::Texture && texture_aliases.Get() != 0 &&
+	    ShaderRecompiler::Decoder::GetGuestIsa() != ShaderRecompiler::Decoder::GuestIsa::Gfx7 &&
+	    requested.data.address == cached.info.data.address &&
+	    (requested.type != cached.info.type || requested.IsDepth() != cached.info.IsDepth()) &&
+	    !cached.IsGpuModified() && !cached.IsBufferModified() && !cached.usage.render_target &&
+	    !cached.usage.depth_target && !cached.usage.video_out && !cached.binding.is_target &&
+	    !cached.binding.shader_write && !cached.depth_id &&
+	    cached.info.metadata.kind == ImageMetadataKind::None &&
+	    requested.metadata.kind == ImageMetadataKind::None) {
+		if (safe_to_delete) {
+			FreeImage(cached_id);
+		}
+		return {merged_id};
+	}
+
 	const uint32_t requested_block = requested.bytes_per_block * requested.GuestSamples();
 	const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.GuestSamples();
 	// A PS4 color target has no 3D mode: a volume is drawn slice by slice into layers and then
@@ -1838,6 +1858,26 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		FreeImage(cached_id);
 	}
 	return {merged_id};
+}
+
+void TextureCache::FreeWrittenAliases(ImageId written_id) {
+	const auto&          written = m_slot_images[written_id].info;
+	std::vector<ImageId> aliases;
+	for (const auto id: FindImagesInRegion(written.data.address, written.data.size, false)) {
+		const auto& image = m_slot_images[id];
+		if (id != written_id && image.info.data.address == written.data.address &&
+		    (image.info.type != written.type || image.info.IsDepth() != written.IsDepth()) &&
+		    !image.IsGpuModified() && !image.IsBufferModified() && !image.usage.render_target &&
+		    !image.usage.depth_target && !image.usage.video_out && !image.depth_id &&
+		    image.info.metadata.kind == ImageMetadataKind::None) {
+			aliases.push_back(id);
+		}
+	}
+	for (const auto id: aliases) {
+		auto& binding = m_slot_images[id].binding;
+		binding.needs_rebind |= binding.is_bound || binding.is_target;
+		FreeImage(id);
+	}
 }
 
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId source_id) {
@@ -2621,6 +2661,11 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 		if (desc.type == BindingType::Texture && m_slot_images[result].info.gfx7_micro_pitch != 0) {
 			AdoptGfx7MicroLevels(result, candidates);
 		}
+		if (candidates.size() > 1 && !m_slot_images[result].depth_id &&
+		    (desc.type == BindingType::Storage || desc.type == BindingType::RenderTarget ||
+		     desc.type == BindingType::DepthTarget)) {
+			FreeWrittenAliases(result);
+		}
 		auto& image = m_slot_images[result];
 		if (view_mip >= 0) {
 			desc.view_info.base_level = static_cast<uint32_t>(view_mip);
@@ -2955,6 +3000,7 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 		}
 		clear.depthStencil.stencil = stencil_clear;
 	}
+	FreeWrittenAliases(selected);
 	ClearImage(command, selected, image.backing.format,
 	           {aspect, subresources.base_level, subresources.level_count,
 	            subresources.base_layer, subresources.layer_count}, clear);
