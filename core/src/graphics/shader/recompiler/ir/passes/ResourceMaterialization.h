@@ -51,6 +51,9 @@ struct ResourceSpecialization {
 		uint32_t indirect_search_iterations = 0;
 		uint8_t  compare_func               = 0;
 		bool     linear                     = false;
+		bool     unnormalized               = false;
+		uint32_t texel_lods                 = 0;
+		uint32_t texel_lod_bias             = 0;
 		bool     operator==(const Sampler&) const = default;
 	};
 
