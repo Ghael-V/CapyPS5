@@ -80,6 +80,7 @@ private:
 		IR::U32 offset;
 		IR::U32 soffset;
 	};
+	AddressOperands ReadBufferAddr64(const Decoder::Instruction& inst);
 	AddressOperands ReadAddressOperands(const Decoder::Instruction& inst, uint32_t first_source);
 	IR::U32         GetResourceDword(uint32_t index, uint32_t dword);
 	IR::Value       GetBufferResource(const IR::MemoryInfo& memory);

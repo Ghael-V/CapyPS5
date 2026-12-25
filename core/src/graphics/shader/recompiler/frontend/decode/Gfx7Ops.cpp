@@ -13,7 +13,8 @@
 // - a few VOP2 opcodes: V_CNDMASK_B32 is 0, and the lane, carry, BFM, LDEXP and packing ops that
 //   gfx10 only has as VOP3;
 // - MIMG without a dimension field (2D, or 2D array when DA is set);
-// - MUBUF/MTBUF ADDR64, which gfx10 dropped;
+// - MUBUF ADDR64, which gfx10 dropped: untyped loads and stores become global memory accesses
+//   (after AnyPS5's);
 // - the ALU operations gfx10 dropped (legacy and clamped float ops, PKACCUM, signaling compares):
 //   decoded as their gfx10 relative, then renamed for the translator where the semantics differ.
 
@@ -342,6 +343,27 @@ void DecodeMimgGfx7(uint32_t pc, std::span<const uint32_t> code, uint32_t word_i
 	Restore(inst, code, word_index, 2, (word0 >> 18u) & 0x7fu);
 }
 
+// ADDR64 addresses memory with the V# base, a 64-bit VGPR pair, SOFFSET and the offset, without the
+// V#'s bounds or swizzle. Returns whether the instruction is an access that can be handled so.
+bool DecodeMubufAddr64(uint32_t pc, std::span<const uint32_t> code, uint32_t word_index,
+                       Instruction& inst) {
+	const uint32_t word0  = code[word_index];
+	const uint32_t word1  = WordAt(code, word_index + 1u);
+	const uint32_t opcode = (word0 >> 18u) & 0x7fu;
+	const bool     load   = opcode >= 0x08u && opcode <= 0x0fu;
+	const bool     store  = opcode == 0x18u || opcode == 0x1au || (opcode >= 0x1cu && opcode <= 0x1fu);
+	// OFFEN and IDXEN exclude ADDR64; LDS and TFE are not implemented.
+	constexpr uint32_t Excluded = (3u << 12u) | (1u << 16u);
+	if (!(load || store) || (word0 & Excluded) != 0u || ((word1 >> 23u) & 1u) != 0u) {
+		return false;
+	}
+	const std::array<uint32_t, 2> words {word0 & ~(1u << 15u), word1};
+	DecodeMubuf(pc, words, 0, inst);
+	inst.addr64 = true;
+	Restore(inst, code, word_index, 2, opcode);
+	return true;
+}
+
 } // namespace
 
 // A gfx7 DFMT/NFMT pair as the gfx10 unified buffer format number, 0 when it has none. Formats run
@@ -526,6 +548,9 @@ bool DecodeGfx7Instruction(std::span<const uint32_t> code, uint32_t word_index, 
 		case 0x38u:
 		case 0x3au:
 			if (((word >> 15u) & 1u) != 0u) {
+				if ((word >> 26u) == 0x38u && DecodeMubufAddr64(pc, code, word_index, inst)) {
+					return true;
+				}
 				inst.pc = pc;
 				SetRawWords(inst, code, word_index, 2);
 				SetUnsupported(inst, (word >> 26u) == 0x38u ? Family::MUBUF : Family::MTBUF,

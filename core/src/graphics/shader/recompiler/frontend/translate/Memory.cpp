@@ -99,7 +99,8 @@ ResourceKind MemoryKind(const Decoder::Instruction& decoded) {
 			return IsScalarAddressLoad(decoded.opcode) ? ResourceKind::ScalarAddress
 			                                          : ResourceKind::ScalarBuffer;
 		case Decoder::Family::MUBUF:
-		case Decoder::Family::MTBUF: return ResourceKind::Buffer;
+		case Decoder::Family::MTBUF:
+			return decoded.addr64 ? ResourceKind::Global : ResourceKind::Buffer;
 		case Decoder::Family::FLAT: return FlatSegmentResourceKind(decoded.memory_segment);
 		case Decoder::Family::DS: return decoded.gds ? ResourceKind::Gds : ResourceKind::Lds;
 		case Decoder::Family::MIMG: return ResourceKind::Image;
@@ -123,7 +124,7 @@ IR::MemoryInfo MemoryInfoFromDecoded(const Decoder::Instruction& decoded) {
 	memory.image_dimension          = decoded.image_dimension;
 	memory.image_address_components = decoded.image_address_components;
 	memory.address_is_full =
-	    memory.kind == ResourceKind::Flat ||
+	    decoded.addr64 || memory.kind == ResourceKind::Flat ||
 	    (memory.kind == ResourceKind::Global && decoded.src1.kind == Decoder::OperandKind::Vgpr);
 	memory.data_signed   = decoded.data_signed;
 	memory.typed         = decoded.typed;
@@ -289,8 +290,27 @@ IR::Value Translator::GetAddressResource(IR::Value low, IR::Value high) {
 	return ir.Emit(IR::ValueOpcode::GetAddressResource, {low, high});
 }
 
+// gfx7 MUBUF ADDR64: the V# base (44 bits) plus the 64-bit VADDR plus SOFFSET.
+Translator::AddressOperands Translator::ReadBufferAddr64(const Decoder::Instruction& inst) {
+	const auto add = [&](IR::U32 low, IR::U32 high, IR::U32 add_low, IR::U32 add_high) {
+		const auto sum = ir.Emit(IR::ValueOpcode::IAddCarry32, {low, add_low});
+		return std::pair {ir.CompositeExtract(sum, 0),
+		                  ir.IAdd(ir.IAdd(high, add_high), ir.CompositeExtract(sum, 1))};
+	};
+	const auto base_high =
+	    ir.BitwiseAnd(ReadU32(OffsetOperand(inst.src1, 1u)), IR::U32(IR::Value(0xfffu)));
+	const auto [vector_low, vector_high] = add(ReadU32(inst.src1), base_high, ReadU32(inst.src0),
+	                                           ReadU32(OffsetOperand(inst.src0, 1u)));
+	const auto [low, high] =
+	    add(vector_low, vector_high, ReadU32(inst.src2), IR::U32(IR::Value(0u)));
+	return {GetAddressResource(low, high), low, high};
+}
+
 Translator::AddressOperands Translator::ReadAddressOperands(const Decoder::Instruction& inst,
                                                             uint32_t first_source) {
+	if (inst.addr64) {
+		return ReadBufferAddr64(inst);
+	}
 	const auto kind         = MemoryKind(inst);
 	const auto low          = ReadU32(MemorySourceAt(inst, first_source));
 	const auto high_or_base = MemorySourceAt(inst, first_source + 1u);
@@ -444,6 +464,9 @@ void Translator::S_LOAD(const Decoder::Instruction& inst, bool raw) {
 }
 
 void Translator::BUFFER_LOAD(const Decoder::Instruction& inst) {
+	if (inst.addr64) {
+		return FLAT_LOAD(inst);
+	}
 	const auto      memory = MemoryInfoFromDecoded(inst);
 	IR::ValueOpcode opcode;
 	const auto      bits = memory.formatted ? 32u : memory.data_bits;
@@ -503,6 +526,9 @@ void Translator::BUFFER_LOAD(const Decoder::Instruction& inst) {
 }
 
 void Translator::BUFFER_STORE(const Decoder::Instruction& inst) {
+	if (inst.addr64) {
+		return FLAT_STORE(inst);
+	}
 	const auto      memory   = MemoryInfoFromDecoded(inst);
 	const auto      resource = GetBufferResource(memory);
 	const auto      address  = ReadBufferAddress(inst, 1);

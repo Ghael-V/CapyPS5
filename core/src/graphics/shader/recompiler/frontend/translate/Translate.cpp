@@ -903,7 +903,7 @@ void IncludeInstructionVectorRegisters(const Decoder::Instruction& inst, uint32_
 	    inst.family == Decoder::Family::MIMG;
 	include_vector(inst.dst, memory_family ? std::max(inst.data_dwords, 1u) : 1u);
 	include_vector(inst.dst2);
-	include_vector(inst.src0);
+	include_vector(inst.src0, inst.addr64 ? 2u : 1u);
 	include_vector(inst.src1);
 	include_vector(inst.src2);
 	include_vector(inst.src3);
