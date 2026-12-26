@@ -3614,7 +3614,21 @@ bool TextureCache::DownloadImageMemory(ImageId id) {
 	return true;
 }
 
-void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
+void TextureCache::MarkClearInMemory(uint64_t address, uint64_t size) {
+	std::scoped_lock lock {m_lock};
+	const GuestRange cleared {address, size};
+	for (const auto id: FindImagesInRegion(address, size, true)) {
+		auto& image = m_slot_images[id];
+		if (image.info.data == cleared && image.IsGpuModified() && CanDownload(image) &&
+		    !image.info.HasStencil() && !m_readback_linear_images) {
+			image.ClearGpuModified();
+			m_pending_read_track.erase(id);
+			UntrackImageRead(id);
+		}
+	}
+}
+
+void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size, bool exact) {
 	if (!GuestRange {address, size}.Valid()) {
 		return;
 	}
@@ -3622,7 +3636,13 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 	EraseEvictedClears({address, size});
 	for (const auto id: FindImagesInRegion(address, size, true)) {
 		auto& image = m_slot_images[id];
-		if (image.info.data.address != address) {
+		// `debug.capy.gpu_write_exact 0`: only images that start at the address reload, as before.
+		static Common::DebugFlags::CachedValue gpu_write_exact("debug.capy.gpu_write_exact", 1);
+		const auto& data    = image.info.data;
+		const bool  covered = data.address >= address && data.End() <= address + size;
+		if (data.address != address &&
+		    (!exact || gpu_write_exact.Get() == 0 || image.depth_id || !CanDownload(image) ||
+		     (image.IsGpuModified() && !covered))) {
 			continue;
 		}
 		if (image.IsGpuModified()) {

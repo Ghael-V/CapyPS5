@@ -344,6 +344,18 @@ bool RenderExecutor::TryConsumeComputeImageClear(const ShaderComputeInputInfo& i
 			cache.InvalidateMemory(descriptor.Base48(), size);
 		}
 		Common::DebugFlags::FrameTrace("    -> filled on the CPU");
+	} else {
+		// The image takes the fill as its clear, but the game may have reused the memory and mean
+		// the fill for its new owner (a CMASK over an old image): the bytes are written as well.
+		// Larger fills only clear the image, for the time the CPU would need.
+		// `debug.capy.fill_cleared_image`: largest size in KiB, 0 never writes them.
+		static Common::DebugFlags::CachedValue fill_cleared("debug.capy.fill_cleared_image", 1024);
+		const auto limit   = static_cast<uint64_t>(std::max<int64_t>(fill_cleared.Get(), 0)) << 10u;
+		auto&      buffers = command.GetContext().GetBufferCache();
+		if (size <= limit && !buffers.HasAsyncDownloadIn(descriptor.Base48(), size) &&
+		    buffers.FillMemory(descriptor.Base48(), size, packed_clear)) {
+			cache.MarkClearInMemory(descriptor.Base48(), size);
+		}
 	}
 	static std::atomic<uint32_t> logged_clears {0};
 	if (logged_clears.fetch_add(1, std::memory_order_relaxed) < 32) {

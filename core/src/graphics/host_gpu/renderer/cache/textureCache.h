@@ -95,7 +95,12 @@ public:
 	[[nodiscard]] bool ClearImageFromBuffer(CommandBuffer& command, uint64_t address, uint64_t size,
 	                                        uint32_t packed_clear);
 	void               InvalidateMemory(uint64_t address, uint64_t size);
-	void               InvalidateMemoryFromGPU(uint64_t address, uint64_t size);
+	// `exact`: the GPU writes every byte of the range, as fills and copies do. Shader bindings often
+	// name more than they write, so only the images that start at the address reload.
+	void               InvalidateMemoryFromGPU(uint64_t address, uint64_t size, bool exact = false);
+	// Guest memory got the fill that cleared the image over exactly this range: the image is not
+	// newer than memory any more.
+	void               MarkClearInMemory(uint64_t address, uint64_t size);
 	// Downloads read-tracked GPU-written images overlapping the faulting page on demand; returns
 	// whether any read-tracked image overlapped the page.
 	[[nodiscard]] bool ReadMemory(uint64_t address, uint64_t size);
