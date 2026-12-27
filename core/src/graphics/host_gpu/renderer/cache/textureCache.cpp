@@ -2975,6 +2975,13 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 	auto&          image = m_slot_images[selected];
 	vk::ClearValue clear {};
 	if (aspect == vk::ImageAspectFlagBits::eColor) {
+		// Vulkan cannot clear a block-compressed image (Turnip jumps out of its table of formats and
+		// crashes), and zero blocks are not a zero color in all of them. The fill has to be written
+		// to memory, from where the texture loads again.
+		if (image.info.IsBlock()) {
+			Common::DebugFlags::FrameTrace("    -> compressed image, dispatch runs");
+			return false;
+		}
 		if (!DecodeColorDwordFill(image.info.pixel_format, packed_clear, clear.color)) {
 			Common::DebugFlags::FrameTrace("    -> undecodable fill, dispatch runs");
 			return false;
