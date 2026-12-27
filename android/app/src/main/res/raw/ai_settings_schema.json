@@ -1001,6 +1001,14 @@
    "description": "Wait for the whole GPU before memory the GPU used is unmapped. Off (default) waits only for GPU-written data; on is the older, slow behaviour (Monster Boy at 14 FPS)."
   },
   {
+   "key": "unmap_image_writeback",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Save images the GPU wrote to game memory before that memory is unmapped, so they survive being mapped again. On by default. Off skips the wait for the GPU, if a game that unmaps memory every frame runs slowly."
+  },
+  {
    "key": "unmap_scoped_wait",
    "tier": "allow",
    "type": "bool",
