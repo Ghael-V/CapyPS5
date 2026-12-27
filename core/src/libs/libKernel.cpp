@@ -2584,9 +2584,17 @@ static void LogExperimentalSyncOnAddress(std::atomic_bool& logged, const char* f
 	}
 }
 
-int KYTY_SYSV_ABI KernelSyncOnAddressWait(volatile uint32_t* address, uint32_t expected,
+int KYTY_SYSV_ABI KernelSyncOnAddressWait(volatile uint64_t* address, uint64_t expected,
                                           const uint32_t* timeout_micros) {
-	return LibKernel::SyncOnAddress::Wait32(address, expected, timeout_micros,
+	// The form without a size compares 64 bits, as measured on a console.
+	// `setprop debug.capy.sync_wait64 0` compares the low 32 bits, as before.
+	static Common::DebugFlags::CachedValue wait64("debug.capy.sync_wait64", 1);
+	if (wait64.Get() == 0) {
+		return LibKernel::SyncOnAddress::Wait32(
+		    reinterpret_cast<volatile uint32_t*>(address), static_cast<uint32_t>(expected),
+		    timeout_micros, LibKernel::KernelDispatchPendingSignalForCurrentThread);
+	}
+	return LibKernel::SyncOnAddress::Wait64(address, expected, timeout_micros,
 	                                        LibKernel::KernelDispatchPendingSignalForCurrentThread);
 }
 
