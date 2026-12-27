@@ -767,6 +767,9 @@ bool SrtWalker::EvaluateExtract(const Inst& inst, uint64_t& result) {
 	return false;
 }
 
+// Nothing is mapped below this address: a pointer into it is null plus an offset.
+static constexpr uint64_t NullPageBytes = 0x10000u;
+
 bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 	const auto flags = inst.Flags<SrtReadFlags>();
 	if (flags.index >= m_program.memory_info.size()) {
@@ -840,6 +843,17 @@ bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 	                                                              : m_runtime.read_specialization_memory);
 	if (reader != nullptr) {
 		if (!reader(m_runtime.userdata, address, {&word, 1})) {
+			// The walk reads every table that the shader could reach, also behind a branch that the
+			// draw does not take. A pointer that the game left null is such a table: it reads as
+			// zero, a null descriptor. `setprop debug.capy.srt_null_zero 0` makes it a failure again.
+			static Common::DebugFlags::CachedValue null_zero("debug.capy.srt_null_zero", 1);
+			if (address < NullPageBytes && null_zero.Get() != 0) {
+				Common::DebugFlags::NoteOnce("CapyPS5-Srt", address,
+				                             "SRT read through a null pointer (0x%llx) returns zero",
+				                             static_cast<unsigned long long>(address));
+				result = 0u;
+				return true;
+			}
 			t_srt_failed_address = address;
 			t_srt_failed_specialization = reader == m_runtime.read_specialization_memory;
 			return false;
