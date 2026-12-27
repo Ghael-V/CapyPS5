@@ -86,9 +86,22 @@ void RenderExecutor::ResolveRenderColorTarget(CommandBuffer& buffer, RenderColor
 		return;
 	}
 	const auto samples = render_sample_count(rt.attrib.num_fragments);
-	if (samples == 0 || rt.attrib.num_samples != rt.attrib.num_fragments) {
+	if (samples == 0 || rt.attrib.num_samples < rt.attrib.num_fragments) {
 		EXIT("unsupported render-target sample configuration: samples=%u fragments=%u\n",
 		     rt.attrib.num_samples, rt.attrib.num_fragments);
+	}
+	// EQAA covers a pixel with more samples than the colors it stores. A Vulkan pass has one count
+	// for everything, so the host target stores a color per coverage sample, as the depth buffer
+	// drawn with it does; guest memory keeps the fragments. When the depth buffer has the lower
+	// count too, or a texel has a single color (its texture is not multisampled), the pass uses
+	// the fragments and only edge quality is lost.
+	auto host_samples = samples;
+	if (rt.attrib.num_samples != rt.attrib.num_fragments && samples > 1) {
+		const auto& z         = hw.GetDepthRenderTarget();
+		const bool  has_depth = z.z_info.format != Prospero::DepthFormat::kInvalid;
+		if (!has_depth || z.z_info.num_samples != rt.attrib.num_fragments) {
+			host_samples = render_sample_count(std::min(rt.attrib.num_samples, 3u));
+		}
 	}
 	const uint32_t levels = rt.attrib2.num_mip_levels + 1u;
 	static constexpr std::array image_types {Prospero::ImageType::kColor1D,
@@ -247,11 +260,13 @@ void RenderExecutor::ResolveRenderColorTarget(CommandBuffer& buffer, RenderColor
 	// Unity titles request 8x MSAA that many host GPUs cannot do for every format; clamp to
 	// the best supported sample count instead of dying in the image-format check. The guest
 	// layout above keeps the game's own fragment count.
-	desc.info.samples = ImageOps::ResolveHostSampleCount(buffer.GetGraphics(), desc.info);
-	if (desc.info.samples != samples) {
+	desc.info.guest_samples = samples;
+	desc.info.samples       = host_samples;
+	desc.info.samples       = ImageOps::ResolveHostSampleCount(buffer.GetGraphics(), desc.info);
+	if (desc.info.samples != samples || rt.attrib.num_samples != rt.attrib.num_fragments) {
 		Common::DebugFlags::NoteOnce("CapyPS5-Msaa", rt.base.addr,
-		    "color target %ux%u: host does not support %u-sample rendering; using %u",
-		    width, height, samples, desc.info.samples);
+		    "color target %ux%u: %u samples, %u fragments; host uses %u",
+		    width, height, 1u << rt.attrib.num_samples, samples, desc.info.samples);
 	}
 	const bool has_dcc        = rt.info.dcc_compression_enable && rt.dcc_addr.addr != 0;
 	const bool has_cmask      = !rt.info.dcc_compression_enable && rt.info.cmask_fast_clear_enable &&
@@ -299,6 +314,8 @@ void RenderExecutor::ResolveRenderColorTarget(CommandBuffer& buffer, RenderColor
 	r.guest_mip_level          = mip;
 	r.guest_array_layer        = view.base_layer;
 	r.image_id                 = texture_cache.FindImage(r.desc, exact_format);
+	// The image may exist with another host sample count.
+	r.desc.info.samples        = texture_cache.GetImage(r.image_id).backing.samples;
 	if (r.desc.info.gfx7_guest_size != 0) {
 		// The image may have been created earlier from a texture descriptor.
 		texture_cache.GetImage(r.image_id).info.gfx7_guest_size = r.desc.info.gfx7_guest_size;

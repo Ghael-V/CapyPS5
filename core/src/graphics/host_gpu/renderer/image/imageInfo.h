@@ -98,7 +98,10 @@ struct ImageInfo {
 	ImageSubresources            resources;
 	uint32_t                     pitch           = 0;
 	uint32_t                     bytes_per_block = 0;
-	uint32_t                     samples         = 1;
+	uint32_t                     samples         = 1; // of the host image
+	// Fragments per texel in guest memory, when the host image has another count (EQAA targets, or
+	// a count the host GPU lacks). 0: same as `samples`.
+	uint32_t                     guest_samples   = 0;
 	Prospero::TileMode           tile_mode       = Prospero::TileMode::kLinear;
 	bool                         bgra16          = false;
 	std::array<ImageMipInfo, 16> mip_layout {};
@@ -150,6 +153,9 @@ struct ImageInfo {
 			default: return ColorTransform::None;
 		}
 	}
+	[[nodiscard]] constexpr uint32_t GuestSamples() const noexcept {
+		return guest_samples != 0 ? guest_samples : samples;
+	}
 	[[nodiscard]] constexpr bool HasStencil() const noexcept { return !stencil.Empty(); }
 	[[nodiscard]] constexpr bool HasMetadata() const noexcept {
 		return metadata.kind != ImageMetadataKind::None;
@@ -170,7 +176,7 @@ struct ImageInfo {
 		return {pitch >> shift, extent.height >> shift};
 	}
 	[[nodiscard]] bool IsCompatible(const ImageInfo& other) const noexcept {
-		return pixel_format == other.pixel_format && samples == other.samples &&
+		return pixel_format == other.pixel_format && GuestSamples() == other.GuestSamples() &&
 		       bytes_per_block == other.bytes_per_block &&
 		       GetColorTransform() == other.GetColorTransform();
 	}

@@ -279,6 +279,7 @@ static TextureCache::ImageDesc MakeDepthTargetDesc(const CommandBuffer& buffer,
 	desc.info.pitch           = pitch;
 	desc.info.bytes_per_block = bytes;
 	desc.info.samples         = samples;
+	desc.info.guest_samples   = guest_samples;
 	desc.info.tile_mode       = Prospero::TileMode::kDepth;
 	desc.info.UpdateSize();
 	desc.info.metadata.range =
@@ -439,6 +440,8 @@ void RenderExecutor::ResolveRenderDepthTarget(CommandBuffer& buffer, RenderDepth
 	if (!reused) {
 		auto& cache = m_context.GetTextureCache();
 		r.image_id  = cache.FindImage(r.desc);
+		// The image may exist with another host sample count.
+		r.desc.info.samples = cache.GetImage(r.image_id).backing.samples;
 		m_context.GetResolveCache().SetDepth(z, r.desc, r.image_id);
 	}
 	BindRenderTarget(r.image_id);

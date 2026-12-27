@@ -903,6 +903,11 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 			    static_cast<uint32_t>(tile));
 		}
 	}
+	if (multisampled) {
+		// As for a render target: the host image may need fewer samples than guest memory holds.
+		desc.info.guest_samples = samples;
+		desc.info.samples       = ImageOps::ResolveHostSampleCount(m_context.GetGraphics(), desc.info);
+	}
 	auto       id                  = texture_cache.FindImage(desc);
 #if defined(__ANDROID__)
 	// Save selected sampled textures after their upload, before the draw reads them

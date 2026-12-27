@@ -313,7 +313,7 @@ bool TextureCache::SameBacking(const ImageInfo& cached, const ImageInfo& request
 	    cached.resources.layers < requested.resources.layers) {
 		return false;
 	}
-	if (cached.samples != requested.samples) {
+	if (cached.GuestSamples() != requested.GuestSamples()) {
 		return false;
 	}
 	if (cached.bytes_per_block != requested.bytes_per_block) {
@@ -672,7 +672,8 @@ vk::ImageView TextureCache::FindFirstSampleTexture(ImageId id, const ImageDesc& 
 			info.data        = {};
 			info.stencil     = {};
 			info.metadata    = {};
-			info.samples     = 1;
+			info.samples       = 1;
+			info.guest_samples = 0;
 			copy_id          = CreateImageSlot(info, scale, size);
 			m_first_sample_copies.emplace(id, copy_id);
 		}
@@ -1518,8 +1519,8 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 	const bool safe_to_delete =
 	    current_tick - std::min(current_tick, cached.tick_accessed_last) > NumFramesBeforeRemoval;
 
-	const uint32_t requested_block = requested.bytes_per_block * requested.samples;
-	const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.samples;
+	const uint32_t requested_block = requested.bytes_per_block * requested.GuestSamples();
+	const uint32_t cached_block    = cached.info.bytes_per_block * cached.info.GuestSamples();
 	// A PS4 color target has no 3D mode: a volume is drawn slice by slice into layers and then
 	// sampled as 3D (Unreal's color grading LUT). Vulkan cannot view one as the other, so the
 	// image changes shape, keeping its contents, each time the use changes. Tiling and pitch differ
@@ -2399,7 +2400,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			// the native image and the canonical guest tiling.
 			if ((desc.type == BindingType::Texture || desc.type == BindingType::Storage) &&
 			    image.depth_id && image.info.data == desc.info.data &&
-			    m_slot_images[image.depth_id].info.samples == desc.info.samples &&
+			    m_slot_images[image.depth_id].info.GuestSamples() == desc.info.GuestSamples() &&
 			    image.info.extent == desc.info.extent && image.info.type == desc.info.type &&
 			    image.info.resources.levels >= desc.info.resources.levels &&
 			    image.info.resources.layers >= desc.info.resources.layers &&

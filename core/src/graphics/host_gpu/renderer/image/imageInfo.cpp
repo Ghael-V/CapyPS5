@@ -97,7 +97,7 @@ void ImageInfo::UpdateSize() {
 	EXIT_IF(guest_format == Prospero::BufferFormat::kInvalid || extent.width == 0 ||
 	        extent.height == 0 || extent.depth == 0 || resources.levels == 0 ||
 	        resources.levels > mip_layout.size() || resources.layers == 0 || samples == 0 ||
-	        !std::has_single_bit(samples));
+	        !std::has_single_bit(samples) || !std::has_single_bit(GuestSamples()));
 	TileTextureElementLayout element {};
 	EXIT_NOT_IMPLEMENTED(!TileGetTextureElementLayout(guest_format, element));
 	if (bytes_per_block == 0) {
@@ -113,11 +113,11 @@ void ImageInfo::UpdateSize() {
 	linear_slice_stride            = 0;
 	first_tail_level               = 16;
 
-	if (samples > 1) {
+	if (GuestSamples() > 1) {
 		EXIT_NOT_IMPLEMENTED(IsVolume() || resources.levels != 1 ||
 		                     (tile_mode != Prospero::TileMode::kDepth &&
 		                      tile_mode != Prospero::TileMode::kRenderTarget));
-		const auto fragments = std::countr_zero(samples);
+		const auto fragments = std::countr_zero(GuestSamples());
 		if (pitch == 0) {
 			pitch = tile_mode == Prospero::TileMode::kDepth
 			            ? TileGetDepthPitch(extent.width, bytes_per_block, fragments)
