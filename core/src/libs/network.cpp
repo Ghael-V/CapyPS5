@@ -2803,6 +2803,29 @@ int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, 
 	if (level == 0xffff && optname == 0x1109) {
 		return optlen == sizeof(int) ? 0 : SetGuestSocketError(Posix::POSIX_EINVAL);
 	}
+	// Console-only options without a host equivalent. A console accepts these values of them; SO_POLICY is
+	// 0x1201, the names of the others are unknown.
+	if (level == 0xffff && (optname == 0x1017 || optname == 0x1108 ||
+	                        (optname >= 0x1201 && optname <= 0x1203))) {
+		if (optname == 0x1202) {
+			return optlen != 0 ? 0 : SetGuestSocketError(Posix::POSIX_EINVAL);
+		}
+		if (optlen < sizeof(int)) {
+			return SetGuestSocketError(Posix::POSIX_EINVAL);
+		}
+		int value = 0;
+		std::memcpy(&value, optval, sizeof(value));
+		if (optname == 0x1108) {
+			return 0;
+		}
+		if (value != 0x100 && value != 4 && (value < -1 || value > 2)) {
+			return SetGuestSocketError(Posix::POSIX_EOPNOTSUPP);
+		}
+		const bool accepted = optname == 0x1201   ? value != 0x100
+		                      : optname == 0x1203 ? value == 1 || value == 2 || value == 4
+		                                          : value >= 0 && value <= 2;
+		return accepted ? 0 : SetGuestSocketError(Posix::POSIX_EINVAL);
+	}
 	const bool sce_timeout = IsSceTimeoutOption(level, optname);
 	optname                = ConvertSocketOptionName(level, optname);
 	if (optname < 0) {
