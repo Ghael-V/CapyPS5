@@ -15,8 +15,8 @@ android {
         applicationId = "org.capyps5.emulator"
         minSdk = 31
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.4.0"
+        versionCode = 14
+        versionName = "0.4.1"
 
         ndk {
             abiFilters.add("arm64-v8a")
