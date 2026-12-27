@@ -393,6 +393,16 @@ void CommandProcessor::CountDraw() {
 	m_draws++;
 }
 
+// After each draw or dispatch: `setprop debug.capy.flush_idle 1` submits the recorded work when the
+// GPU has run out of it, between render passes only; 2 also inside them. 0 (the default) is off.
+void CommandProcessor::FlushIfIdle() {
+	static Common::DebugFlags::CachedValue flush_idle("debug.capy.flush_idle", 0);
+	const auto                             mode = flush_idle.Get();
+	if (mode > 0) {
+		GetScheduler().FlushForIdle(mode == 1);
+	}
+}
+
 void CommandProcessor::BufferFlush() {
 	if (Common::DebugFlags::Enabled(Common::DebugFlags::IdleAfterFlush)) {
 		GetScheduler().Finish();
@@ -1876,6 +1886,7 @@ void CommandProcessor::DrawIndex(DrawIndexArgs args) {
 		     args.base_vertex, args.first_instance);
 	}
 	m_renderer.GetRenderExecutor().DrawIndex(m_submit_id, CurrentBuffer(), args);
+	FlushIfIdle();
 }
 
 void CommandProcessor::DrawIndexOffset(uint32_t index_offset, uint32_t index_count) {
@@ -2175,6 +2186,7 @@ void CommandProcessor::DispatchDirect(uint32_t thread_group_x, uint32_t thread_g
 
 		m_renderer.GetRenderExecutor().DispatchDirect(m_submit_id, CurrentBuffer(), thread_group_x,
 		                                              thread_group_y, thread_group_z, mode, IsAsyncComputeQueue());
+		FlushIfIdle();
 	}
 }
 
@@ -2196,6 +2208,7 @@ void CommandProcessor::DispatchIndirect(uint64_t args_addr, uint32_t mode) {
 	m_sh_ctx.SetCsWaveSize(Pm4::ComputeWaveSize(mode));
 	m_renderer.GetRenderExecutor().DispatchIndirect(m_submit_id, CurrentBuffer(), args_addr, mode,
 	                                                IsAsyncComputeQueue());
+	FlushIfIdle();
 }
 
 void CommandProcessor::DrawIndexAuto(DrawAutoArgs args) {
@@ -2204,6 +2217,7 @@ void CommandProcessor::DrawIndexAuto(DrawAutoArgs args) {
 		args.instance_count = m_num_instances;
 	}
 	m_renderer.GetRenderExecutor().DrawAuto(m_submit_id, CurrentBuffer(), args);
+	FlushIfIdle();
 }
 
 void CommandProcessor::WaitFlipDone(uint32_t video_out_handle, uint32_t display_buffer_index) {

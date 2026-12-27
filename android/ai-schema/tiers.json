@@ -2,7 +2,7 @@
  "_doc": "Tiers for the AI per-game config. allow = the AI may change it; risky = only with a curated precedent, shown as experimental; preference = the player's taste, the AI never changes it; never = the AI never changes it. Keys missing here are never. See README.md.",
  "schema_version": 1,
  "allow": [
-  "batch_gpu_unmap", "unmap_scoped_wait", "unmap_image_writeback", "gfx7_ubnorm", "material_waterfalls", "buffer_dst_sel",
+  "batch_gpu_unmap", "unmap_scoped_wait", "unmap_image_writeback", "flush_idle", "gfx7_ubnorm", "material_waterfalls", "buffer_dst_sel",
   "tso_half_barrier", "htile_clear_strict", "edge_hash", "htile_alias_clear", "view_usage_mask", "ib_loop_guard", "audiodec_mp3", "host_1d_as_2d", "subgroup_clock",
   "res_scale", "async_pipelines", "shadow_scale", "no_early_z",
   "suspend_early", "draw_window_reuse", "resolve_cache", "image_readback", "htile_clear_exact",
@@ -64,6 +64,7 @@
  "types": {
   "buffer_dst_sel": {"type": "int", "min": 0, "max": 2, "enum": [
    {"name": "Old handling", "value": 0}, {"name": "Loads, PS4 stores", "value": 1}, {"name": "Loads and all stores", "value": 2}]},
+  "flush_idle": {"type": "int", "min": 0, "max": 2},
   "ordered_count": {"type": "int", "min": 0, "max": 4096},
   "movrel_prune": {"type": "int", "min": 0, "max": 2, "enum": [
    {"name": "Off", "value": 0}, {"name": "Folded in constant propagation", "value": 1}, {"name": "Separate pruning pass", "value": 2}]},
@@ -87,6 +88,7 @@
  },
  "descriptions": {
   "batch_gpu_unmap": "Send a batch of memory unmaps to the GPU in one round trip. On by default: less waiting when games stream data. Off only if a game shows missing or corrupt data after loads.",
+  "flush_idle": "Hand recorded work to the GPU as soon as it runs out, instead of at the game's own submit points. 0 off (default), 1 only between render passes, 2 also inside them. Measured 0 to 8 percent faster depending on the game; try 1 when the GPU load is low.",
   "unmap_image_writeback": "Save images the GPU wrote to game memory before that memory is unmapped, so they survive being mapped again. On by default. Off skips the wait for the GPU, if a game that unmaps memory every frame runs slowly.",
   "unmap_scoped_wait": "An unmap waits only for pending GPU work that touches its own memory. On by default. Off waits for all pending work, as before, if a game stutters or corrupts after unmaps.",
   "gfx7_ubnorm": "PS4 games: read UBNORM textures (often normal maps) mapped to [-1, 1]. On by default: fixes missing textures and flat lighting. Off restores the old handling.",

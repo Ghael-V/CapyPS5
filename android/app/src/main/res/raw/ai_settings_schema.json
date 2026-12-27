@@ -407,6 +407,16 @@
    "description": "Detect the host CPU's features for the x86 translator. Off uses a fixed list."
   },
   {
+   "key": "flush_idle",
+   "tier": "allow",
+   "type": "int",
+   "default": "0",
+   "min": "0",
+   "max": "2",
+   "source": "hidden",
+   "description": "Hand recorded work to the GPU as soon as it runs out, instead of at the game's own submit points. 0 off (default), 1 only between render passes, 2 also inside them. Measured 0 to 8 percent faster depending on the game; try 1 when the GPU load is low."
+  },
+  {
    "key": "fp_preserve",
    "tier": "risky",
    "type": "bool",

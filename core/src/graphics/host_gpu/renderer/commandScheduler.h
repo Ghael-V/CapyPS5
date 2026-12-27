@@ -40,6 +40,10 @@ public:
 	void           EndRendering();
 	void           Flush();
 	void           Flush(SubmitInfo& submit);
+	// After a draw or dispatch: submits what is recorded when the GPU runs out of work, so that it
+	// does not wait for the end of a long command buffer. With `keep_pass`, never inside a render
+	// pass, which a tiled GPU would have to store and load again.
+	void           FlushForIdle(bool keep_pass);
 	void           FlushAndWait();
 	void           Finish();
 	CommandBuffer& BeginCommand();
@@ -131,6 +135,9 @@ private:
 	vk::Fence                    m_detached_fence   = nullptr;
 	CommandBuffer                m_command;
 	DynamicState                 m_dynamic_state;
+	uint64_t                     m_idle_tick = 0; // The command buffer m_idle_passes counts for.
+	uint32_t                     m_idle_passes = 0; // Draws and dispatches in it.
+	uint32_t                     m_idle_look   = 0; // The count at which to look at the GPU again.
 	std::queue<PendingOperation> m_pending_operations;
 	std::deque<PendingOperation> m_priority_operations;
 	std::vector<Common::UniqueFunction<void>> m_unsealed_releases;

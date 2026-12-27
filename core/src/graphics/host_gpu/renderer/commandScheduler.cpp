@@ -362,6 +362,26 @@ void CommandScheduler::Flush(SubmitInfo& submit) {
 	BeginNext();
 }
 
+void CommandScheduler::FlushForIdle(bool keep_pass) {
+	constexpr uint32_t Step = 8, Enough = 48;
+	if (m_idle_tick != CurrentTick()) {
+		m_idle_tick   = CurrentTick();
+		m_idle_passes = 0;
+		m_idle_look   = Step;
+	}
+	if (++m_idle_passes < m_idle_look || (keep_pass && Current().IsRendering())) {
+		return;
+	}
+	m_idle_look = m_idle_passes + Step;
+	m_master.Refresh();
+	const auto known = m_master.KnownGpuTick();
+	const auto last  = CurrentTick() - 1;
+	// Idle, or at work on the last command buffer it has.
+	if (known >= last || (known + 1 == last && m_idle_passes >= Enough)) {
+		Flush();
+	}
+}
+
 void CommandScheduler::FlushAndWait() {
 	const auto tick = Submit();
 	SUBMIT_STATS_WAIT(m_master.Wait(tick));
