@@ -539,13 +539,14 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	clip_ext.depthClipEnable = static_params.depth_clip_enable ? VK_TRUE : VK_FALSE;
 
 	vk::PipelineRasterizationStateCreateInfo rasterizer {};
-	// Drivers without VK_EXT_depth_clip_enable (MoltenVK, Mali system drivers) omit the
-	// depth-clip struct and accept Vulkan's default depth clipping (enabled) instead of
-	// the PS5's clamp behavior, as on macOS before.
 	if (graphics.depth_clip_enable_enabled) {
 		// The DB clamps depth to the viewport range after polygon offset is applied.
 		rasterizer.depthClampEnable = VK_TRUE;
 		rasterizer.pNext            = &clip_ext;
+	} else {
+		// Without VK_EXT_depth_clip_enable (MoltenVK, Mali system drivers) Vulkan clips exactly
+		// when it does not clamp: keep the guest's choice, losing only the clamp of clipped draws.
+		rasterizer.depthClampEnable = static_params.depth_clip_enable ? VK_FALSE : VK_TRUE;
 	}
 	vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT provoking_vertex {};
 	EXIT_NOT_IMPLEMENTED(static_params.provoking_vtx_last &&
