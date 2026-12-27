@@ -36,7 +36,7 @@
   "gfx7_mimg_dim": "bisection aid; on is the PS4 fix", "gfx7_htile": "bisection aid; on is the PS4 fix",
   "gfx7_htile_gen": "bisection aid; on is the PS4 fix", "gfx7_fast_clear": "bisection aid; on is the PS4 fix",
   "gfx7_htile_addr": "diagnosis", "gfx7_htile_z": "diagnosis",
-  "compute_barriers": "diagnostic ablation only", "srt_flat": "A/B of an internal fast path",
+  "compute_barriers": "diagnostic ablation only", "srt_flat": "A/B of an internal fast path", "srt_null_zero": "off only brings back a crash",
   "small_image_hash": "internal texture cache path", "descriptor_stream": "A/B against the old shared ring",
   "bda_batch": "A/B against the old per-buffer barriers", "bda_full_sync": "slow comparison mode",
   "bda_sync_per_draw": "slow comparison mode", "bda_fault_deferred": "comparison mode",
