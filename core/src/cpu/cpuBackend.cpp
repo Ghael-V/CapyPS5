@@ -1405,24 +1405,30 @@ bool HandleFexUnalignedAccess(void* native_context) {
 		return false;
 	}
 	uintptr_t pc = static_cast<uintptr_t>(context->uc_mcontext.pc);
-	// Only faults in this thread's translated code are FEX's to fix (as in FEX's SIGBUS handler). A fault
-	// in host or HLE code on a FEX thread must not be decoded as JIT code: leave it to the crash path.
-	if (thread->CTX == nullptr || !thread->CTX->IsAddressInCodeBuffer(thread, pc)) {
+	if (thread->CTX == nullptr) {
 		return false;
 	}
+	// Host or HLE code must not be decoded as JIT code, whose handler patches instructions and reads the
+	// block's header. There only the atomic instruction itself is emulated: guests may give a function an
+	// atomic that is not aligned, which x86 allows and ARM cores without LSE2 do not.
+	const bool is_jit = thread->CTX->IsAddressInCodeBuffer(thread, pc);
 	uint64_t* gprs = reinterpret_cast<uint64_t*>(context->uc_mcontext.regs);
 	const auto result = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(
 		thread,
 		s_unaligned_handler_type.load(std::memory_order_relaxed),
 		pc,
 		gprs,
-		true
+		is_jit
 	);
 	if (result.has_value()) {
 		context->uc_mcontext.pc = static_cast<uint64_t>(pc + result.value());
-		ALOGI("CpuBackend: Handled unaligned access at PC=0x%llx, delta=%d, new_PC=0x%llx",
-		      static_cast<unsigned long long>(pc), result.value(),
-		      static_cast<unsigned long long>(context->uc_mcontext.pc));
+		// An emulated atomic faults every time it runs: do not log each one.
+		static std::atomic<uint32_t> handled {0};
+		if (handled.fetch_add(1, std::memory_order_relaxed) < 64) {
+			ALOGI("CpuBackend: Handled unaligned access at PC=0x%llx (%s), delta=%d, new_PC=0x%llx",
+			      static_cast<unsigned long long>(pc), is_jit ? "translated" : "host", result.value(),
+			      static_cast<unsigned long long>(context->uc_mcontext.pc));
+		}
 		return true;
 	}
 #else

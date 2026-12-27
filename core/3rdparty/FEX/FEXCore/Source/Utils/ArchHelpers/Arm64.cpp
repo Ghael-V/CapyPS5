@@ -20,6 +20,10 @@ constexpr uint32_t CASPAL_INST = 0x08'60'FC'00;
 constexpr uint32_t CASAL_MASK = 0x3F'E0'FC'00;
 constexpr uint32_t CASAL_INST = 0x08'E0'FC'00;
 
+// CAS with any ordering (CAS, CASA, CASL, CASAL)
+constexpr uint32_t CAS_ANY_MASK = 0x3F'A0'7C'00;
+constexpr uint32_t CAS_ANY_INST = 0x08'A0'7C'00;
+
 constexpr uint32_t ATOMIC_MEM_MASK = 0x3B200C00;
 constexpr uint32_t ATOMIC_MEM_INST = 0x38200000;
 
@@ -1963,7 +1967,7 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
         LogMan::Msg::EFmt("Unhandled JIT SIGBUS CASPAL: PC: 0x{:x} Instruction: 0x{:08x}\n", ProgramCounter, PC[0]);
         return std::nullopt;
       }
-    } else if ((Instr & ArchHelpers::Arm64::CASAL_MASK) == ArchHelpers::Arm64::CASAL_INST) { // CASAL
+    } else if ((Instr & ArchHelpers::Arm64::CAS_ANY_MASK) == ArchHelpers::Arm64::CAS_ANY_INST) { // CAS*, compiled code uses every ordering
       if (ArchHelpers::Arm64::HandleCASAL(GPRs, Instr, StrictSplitLockMutex)) {
         // Skip this instruction now
         return 4;

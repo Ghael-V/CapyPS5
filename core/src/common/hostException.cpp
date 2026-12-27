@@ -23,6 +23,7 @@
 #include <cinttypes>
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include <dlfcn.h>
 #endif
 #if defined(__aarch64__)
 #include <asm/sigcontext.h>
@@ -286,6 +287,19 @@ static void SignalHandler(int signal_number, siginfo_t* signal_info, void* nativ
 			__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Signal",
 			                    "Unhandled ARM64 alignment fault at PC=0x%" PRIx64 " vaddr=0x%" PRIx64 " esr=0x%" PRIx64,
 			                    info.exception_address, info.access_violation_vaddr, esr_value);
+			// What faulted, for reports from devices that we do not have. The PC was just executed,
+			// so its word is readable.
+			Dl_info    module {};
+			const auto pc    = static_cast<uintptr_t>(mc.pc);
+			const bool known = dladdr(reinterpret_cast<const void*>(pc), &module) != 0;
+			__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Signal",
+			                    "  instruction 0x%08x in %s+0x%" PRIx64 " (%s), lr=0x%" PRIx64,
+			                    *reinterpret_cast<const uint32_t*>(pc),
+			                    known && module.dli_fname != nullptr ? module.dli_fname : "generated code",
+			                    known ? static_cast<uint64_t>(pc - reinterpret_cast<uintptr_t>(module.dli_fbase))
+			                          : uint64_t {0},
+			                    known && module.dli_sname != nullptr ? module.dli_sname : "?",
+			                    static_cast<uint64_t>(mc.regs[30]));
 #endif
 			ChainToDefault(signal_number);
 			return;
