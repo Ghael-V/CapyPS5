@@ -8,6 +8,7 @@
 #include "common/abi.h"
 #include "common/common.h"
 #include "graphics/guest_gpu/gpu_defs.h"
+#include "graphics/guest_gpu/gpu_format.h"
 
 #include <array>
 
@@ -111,7 +112,7 @@ struct RenderTarget {
 	ColorDccAddr    dcc_addr;
 
 	[[nodiscard]] bool Bound() const {
-		return base.addr != 0 && info.format != Prospero::ChannelLayout::kInvalid;
+		return base.addr != 0 && Prospero::IsRenderTargetLayout(info.format);
 	}
 };
 

@@ -851,11 +851,25 @@ static uint32_t DrawColorOutputMask(const HW::Context& ctx) {
 		if (slot >= RENDER_COLOR_ATTACHMENTS_MAX) {
 			break;
 		}
+		if (sh_regs.target_output_mode[index] == 0 ||
+		    render_target_mask_slot(write_mask, slot) == 0) {
+			continue;
+		}
 		// COLOR_INVALID (format 0) disables the target in hardware, whatever the write masks say.
-		if (sh_regs.target_output_mode[index] != 0 &&
-		    render_target_mask_slot(write_mask, slot) != 0 &&
-		    ctx.GetRenderTarget(slot).info.format != Prospero::ChannelLayout::kInvalid) {
+		// A reserved format comes from registers that never held a target: nothing to draw to either.
+		const auto& rt = ctx.GetRenderTarget(slot);
+		if (Prospero::IsRenderTargetLayout(rt.info.format)) {
 			output_mask |= 1u << slot;
+		} else if (rt.info.format != Prospero::ChannelLayout::kInvalid) {
+			const auto format = static_cast<uint32_t>(rt.info.format);
+			Common::DebugFlags::NoteOnce(
+			    "CapyPS5-Gpu", (uint64_t {0xcb} << 56u) | (uint64_t {slot} << 8u) | format,
+			    "color target %u has the reserved format %u (type %u, order %u, base 0x%llx, "
+			    "attrib2 %ux%u, target mask 0x%08x, shader mask 0x%08x): not drawn",
+			    slot, format, static_cast<uint32_t>(rt.info.channel_type),
+			    static_cast<uint32_t>(rt.info.channel_order),
+			    static_cast<unsigned long long>(rt.base.addr), rt.attrib2.width + 1u,
+			    rt.attrib2.height + 1u, ctx.GetRenderTargetMask(), sh_regs.m_cbShaderMask);
 		}
 	}
 	return output_mask;

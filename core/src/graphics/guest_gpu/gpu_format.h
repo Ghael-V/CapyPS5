@@ -44,6 +44,8 @@ struct RenderTargetFormatEncoding {
 enum class TextureNumericClass { Unsupported, Float, Uint, Sint };
 
 RenderTargetFormatEncoding ResolveRenderTargetFormat(ChannelLayout layout, ChannelType type);
+/** Whether a color target can have this layout. The other encodings of the register are reserved. */
+bool                       IsRenderTargetLayout(ChannelLayout layout);
 uint32_t                   NumBytesPerElement(BufferFormat format);
 uint32_t                   BlockCompressedBytesPerBlock(BufferFormat format);
 uint32_t                   RenderTargetBytesPerElement(BufferFormat format);

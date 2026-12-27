@@ -209,6 +209,18 @@ RenderTargetFormatEncoding ResolveRenderTargetFormat(ChannelLayout layout, Chann
 	return {format, layout_info->components, layout_info->order_support};
 }
 
+bool IsRenderTargetLayout(ChannelLayout layout) {
+	static constexpr uint64_t valid = [] {
+		uint64_t mask = 0;
+		for (const auto& info: kRenderTargetLayouts) {
+			mask |= uint64_t {1} << static_cast<uint32_t>(info.layout);
+		}
+		return mask;
+	}();
+	const auto raw = static_cast<uint32_t>(layout);
+	return raw < 64u && ((valid >> raw) & 1u) != 0u;
+}
+
 uint32_t NumBytesPerElement(BufferFormat format) {
 	const auto* info = FindFormatInfo(format);
 	return info != nullptr ? info->bytes_per_element : 0;
