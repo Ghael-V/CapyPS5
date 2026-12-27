@@ -22,6 +22,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/aprHistory.h"
 #include "loader/elf.h"
 #include "loader/fexGuestPatches.h"
 #include "loader/gamePatch.h"
@@ -682,6 +683,54 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 	return true;
 }
 
+// One line of the crash report, on stdout and in the Android log.
+static void ReportLine(const std::string& line) {
+	std::printf("%s\n", line.c_str());
+#if defined(__ANDROID__)
+	// Not __android_log_print, which cuts the line at 1024 bytes.
+	__android_log_write(ANDROID_LOG_ERROR, "CapyPS5-Core", line.c_str());
+#endif
+}
+
+// Printable ASCII text at `addr` (empty when there is none).
+static std::string ReadableText(uint64_t addr) {
+	std::string text;
+	for (uint64_t i = 0; i < 128; i++) {
+		if (((addr + i) & 0xfffu) == 0 || i == 0) {
+			if (!IsReadableRange(addr + i, 1)) {
+				break;
+			}
+		}
+		const auto c = *reinterpret_cast<const uint8_t*>(addr + i);
+		if (c < 0x20 || c >= 0x7f) {
+			return c == 0 ? text : std::string();
+		}
+		text += static_cast<char>(c);
+	}
+	return text;
+}
+
+// Texts the code around the fault refers to: `lea reg, [rip + disp32]`. They name what the game
+// was working on when a report is all there is.
+static void ReportCodeTexts(uint64_t guest_rip) {
+	const uint64_t start = guest_rip - 256;
+	if (!IsReadableRange(start, 320)) {
+		return;
+	}
+	const auto* code = reinterpret_cast<const uint8_t*>(start);
+	for (uint64_t i = 0; i + 7 <= 320; i++) {
+		if ((code[i] & 0xfbu) != 0x48 || code[i + 1] != 0x8d || (code[i + 2] & 0xc7u) != 0x05) {
+			continue;
+		}
+		int32_t disp = 0;
+		std::memcpy(&disp, code + i + 3, sizeof(disp));
+		const auto target = start + i + 7 + static_cast<int64_t>(disp);
+		if (const auto text = ReadableText(target); text.size() >= 2) {
+			ReportLine(fmt::format("code text {:+d}: \"{}\"", static_cast<int64_t>(start + i - guest_rip), text));
+		}
+	}
+}
+
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
 
@@ -771,6 +820,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", line.c_str());
 #endif
 			}
+			ReportCodeTexts(guest_rip);
 			// The x86 bytes around the guest instruction, so a report shows which instruction the
 			// JIT stopped on (the host code below is the translation).
 			if (IsReadableRange(guest_rip - 16, 32)) {
@@ -826,6 +876,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				// r12 x16, r13 x17, r14 x19, r15 x29.
 				std::string regs = "guest regs:";
 				std::string text;
+				std::string objects;
 #if defined(__ANDROID__)
 				if (info->native_context != nullptr) {
 					const auto& mc = static_cast<const ucontext_t*>(info->native_context)->uc_mcontext;
@@ -840,6 +891,26 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 						// ASCII or UTF-16.
 						if (value < 0x10000 || !IsReadableRange(value, 64)) {
 							continue;
+						}
+						// Registers that point at a C++ object: its virtual functions name its class.
+						if (value % 8 == 0) {
+							auto*      modules = Common::Singleton<Loader::RuntimeLinker>::Instance();
+							const auto vtable  = *reinterpret_cast<const uint64_t*>(value);
+							const auto* owner = vtable > 0x100000 ? modules->FindProgramByAddr(vtable) : nullptr;
+							if (owner != nullptr && vtable % 8 == 0 && IsReadableRange(vtable, 8 * sizeof(uint64_t))) {
+								std::string functions;
+								int         known = 0;
+								for (int i = 0; i < 8; i++) {
+									const auto entry = reinterpret_cast<const uint64_t*>(vtable)[i];
+									const bool in    = entry > 0x100000 && modules->FindProgramByAddr(entry) == owner;
+									known += in ? 1 : 0;
+									functions += fmt::format(" {:x}", in ? entry - owner->base_vaddr : 0);
+								}
+								// Otherwise it is any other pointer into the module, such as a return address.
+								if (known >= 2) {
+									objects += fmt::format(" {}=+0x{:x}[{} ]", name, vtable - owner->base_vaddr, functions);
+								}
+							}
 						}
 						const auto* bytes = reinterpret_cast<const uint8_t*>(value);
 						const bool  wide  = bytes[1] == 0 && bytes[0] >= 0x20 && bytes[0] < 0x7f;
@@ -870,6 +941,9 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", regs.c_str());
 				if (!text.empty()) {
 					__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "guest reg text:%s", text.c_str());
+				}
+				if (!objects.empty()) {
+					__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "guest reg objects (vtable[functions]):%s", objects.c_str());
 				}
 #endif
 			}
@@ -938,6 +1012,10 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 #if defined(__ANDROID__)
 				__android_log_print(ANDROID_LOG_ERROR, "CapyPS5-Core", "%s", line.c_str());
 #endif
+			}
+			ReportLine("recent file streaming:");
+			for (const auto& line: Libs::LibAmpr::RecentAprActivity()) {
+				ReportLine("  " + line);
 			}
 			// What the game asked the system for just before the fault, on this thread.
 			for (const bool failed: {true, false}) {

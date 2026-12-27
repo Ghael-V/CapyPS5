@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright KytyPS5 contributors; based on Kyty, Copyright (c) 2021 InoriRus (MIT)
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "libs/aprHistory.h"
 #include "common/abi.h"
 #include "common/common.h"
 #include "common/assert.h"
@@ -16,6 +17,7 @@
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
 
+#include <fmt/format.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -69,6 +71,31 @@ static std::condition_variable                           g_submission_cv;
 static std::unordered_map<uint32_t, std::filesystem::path>         g_files;
 static std::unordered_map<uint32_t, uint64_t>            g_file_sizes;
 static std::unordered_map<std::string, ResolvedPathInfo> g_resolved_paths;
+
+// Recent activity for crash reports (RecentAprActivity).
+struct HistoryRead {
+	uint32_t               file_id     = 0;
+	uint64_t               offset      = 0;
+	uint64_t               size        = 0;
+	uint64_t               destination = 0;
+	uint64_t               bytes_read  = 0;
+	int                    result      = 0;
+	std::array<uint8_t, 16> head {};
+	std::string            path;
+};
+struct HistoryPath {
+	std::string path;
+	uint32_t    file_id = 0;
+	uint64_t    size    = 0;
+	int         result  = 0;
+};
+static std::mutex                  g_history_mutex;
+static std::array<HistoryRead, 12> g_history_reads;
+static std::array<HistoryPath, 12> g_history_paths;
+static uint64_t                    g_history_read_count = 0;
+static uint64_t                    g_history_path_count = 0;
+static std::atomic_uint64_t        g_history_submitted  = 0;
+static std::atomic_uint64_t        g_history_completed  = 0;
 
 static bool IsValidGuestRange(uint64_t addr, uint64_t size, bool write = false) {
 	(void)write;
@@ -234,6 +261,11 @@ static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) 
 				log_missing = true;
 			}
 		}
+		{
+			std::scoped_lock lock(g_history_mutex);
+			g_history_paths[g_history_path_count++ % g_history_paths.size()] = {
+			    path, info.file_id, info.file_size, info.result};
+		}
 		if (log_missing) {
 			LOGF("\tAPR resolve missing path: %s -> %s\n", guest_path, Common::PathToString(info.host_path).c_str());
 #if defined(__ANDROID__)
@@ -389,6 +421,43 @@ enum class Engine { Apr, Amm };
 static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t bytes,
                               uint32_t priority, void* result, uint32_t* out_submission_id);
 }
+
+namespace LibAmpr {
+
+std::vector<std::string> RecentAprActivity() {
+	using namespace AprShared;
+	std::vector<std::string> lines;
+	std::unique_lock         lock(g_history_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		lines.emplace_back("(in use)");
+		return lines;
+	}
+	const auto oldest_first = [](const auto& ring, uint64_t count, const auto& visit) {
+		for (uint64_t i = count > ring.size() ? count - ring.size() : 0; i < count; i++) {
+			visit(ring[i % ring.size()]);
+		}
+	};
+	lines.push_back(fmt::format("{} submitted, {} completed, {} reads, {} new paths",
+	                            g_history_submitted.load(), g_history_completed.load(),
+	                            g_history_read_count, g_history_path_count));
+	oldest_first(g_history_paths, g_history_path_count, [&](const HistoryPath& e) {
+		lines.push_back(fmt::format("path \"{}\" id={} size={:#x} result={:#x}", e.path, e.file_id,
+		                            e.size, static_cast<uint32_t>(e.result)));
+	});
+	oldest_first(g_history_reads, g_history_read_count, [&](const HistoryRead& e) {
+		std::string head;
+		for (const auto byte: e.head) {
+			head += fmt::format(" {:02x}", byte);
+		}
+		lines.push_back(fmt::format("read id={} \"{}\" offset={:#x} size={:#x} to {:#x}: {:#x} bytes, "
+		                            "result={:#x}, starts{}",
+		                            e.file_id, e.path, e.offset, e.size, e.destination, e.bytes_read,
+		                            static_cast<uint32_t>(e.result), head));
+	});
+	return lines;
+}
+
+} // namespace LibAmpr
 
 namespace LibKernelApr {
 
@@ -1132,6 +1201,16 @@ static int ExecuteCommand(const CommandBufferState::Command& entry) {
 		uint64_t bytes_read = 0;
 		auto     result = ReadHostFileToGuest(host_path, command.file_offset, command.destination,
 		                                      command.size, &bytes_read);
+		{
+			AprShared::HistoryRead entry {command.file_id, command.file_offset, command.size,
+			                              command.destination, bytes_read, result, {},
+			                              Common::PathToString(host_path.filename())};
+			std::memcpy(entry.head.data(), reinterpret_cast<const void*>(command.destination),
+			            static_cast<size_t>(std::min<uint64_t>(bytes_read, entry.head.size())));
+			std::scoped_lock lock(AprShared::g_history_mutex);
+			AprShared::g_history_reads[AprShared::g_history_read_count++ %
+			                           AprShared::g_history_reads.size()] = std::move(entry);
+		}
 		if (result != OK) {
 			LOGF("\tAPR submit read failed: id=0x%08" PRIx32 ", result=0x%08" PRIx32 ", path=%s\n",
 			     command.file_id, static_cast<uint32_t>(result), Common::PathToString(host_path).c_str());
@@ -1267,6 +1346,7 @@ private:
 			if (complete) {
 				AprShared::WriteResult(submission.result, result, error_offset);
 				AprShared::SetSubmissionComplete(submission.id);
+				AprShared::g_history_completed.fetch_add(1, std::memory_order_relaxed);
 			}
 			lock.lock();
 			if (complete) {
@@ -1312,6 +1392,7 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
 	if (out_submission_id != nullptr) {
 		AprShared::WriteGuest(reinterpret_cast<uint64_t>(out_submission_id), id);
 	}
+	AprShared::g_history_submitted.fetch_add(1, std::memory_order_relaxed);
 	static CommandEngine apr_engine(7);
 	static CommandEngine amm_engine(3);
 	(amm ? amm_engine : apr_engine)
