@@ -15,7 +15,8 @@
   "ngs2_voice_index_fallback", "ngs2_at9_delay", "audio2_push_unreserved",
   "tso",
   "appmsg_block_receive", "audio2_advance_blocks", "avplayer_eof_events", "direct_readback", "dispatch_indirect_sanitize", "ended_wave_barrier", "equeue_trigger_order", "fetch_offset_once", "fresh_backing", "gfx7_volume_pairs", "half_border_point_edge", "htile_handover", "indirect_table_cap", "net_wait_signals", "ngs2_starved_empty", "replaced_image_budget", "select_forwarding", "sema_fifo_signal", "texture_own_extent", "trophy2_lenient_register", "unreached_image_null", "wave32_lane_word", "zero_stride_payload",
-  "audio_volume_range", "avplayer_source_origin", "pad_open_once", "view_format_list"
+  "audio_volume_range", "avplayer_source_origin", "pad_open_once", "view_format_list",
+  "quad_perm", "keep_evicted_clear", "whole_waves", "texture_aliases", "sync_wait64", "gpu_write_exact", "fill_cleared_image"
  ],
  "risky": [
   "function_table_calls", "ordered_count",
@@ -62,6 +63,7 @@
   "verbose": "logging", "frame_trace": "logging"
  },
  "types": {
+  "fill_cleared_image": {"type": "int", "min": 0, "max": 16384},
   "buffer_dst_sel": {"type": "int", "min": 0, "max": 2, "enum": [
    {"name": "Old handling", "value": 0}, {"name": "Loads, PS4 stores", "value": 1}, {"name": "Loads and all stores", "value": 2}]},
   "flush_idle": {"type": "int", "min": 0, "max": 2},
@@ -87,6 +89,13 @@
   "wait_us": {"type": "int", "min": 100000, "max": 10000000, "default": 1000000}
  },
  "descriptions": {
+  "quad_perm": "Exchange values between the four pixels of a quad as the console does (shaders that blur or compute their own gradients). On by default; needs a GPU driver with quad operations in pixel shaders. Off if a game shows wrong blocks of 2x2 pixels.",
+  "keep_evicted_clear": "Remember that a depth image was cleared when it is dropped to free memory, so it comes back cleared. On by default. Off only if shadows or depth look stale after a scene change.",
+  "whole_waves": "Give compute shaders that read other lanes the lanes a small group leaves empty. On by default. Off if a game shows broken lighting or particles that older versions did not.",
+  "texture_aliases": "PS5 games: textures of different types over the same memory keep one image each instead of replacing each other at every use. On by default: less loading work. Off if a game shows an old texture in place of a new one.",
+  "sync_wait64": "sceKernelSyncOnAddressWait compares 64 bits, as a console does. On by default. Off compares 32 bits, if a game keeps a CPU core busy or stops responding while it waits.",
+  "gpu_write_exact": "Reload every image a GPU fill or copy overlaps, not only those that start at its address. On by default. Off if a game loads slower or shows wrong textures after GPU copies.",
+  "fill_cleared_image": "When a compute fill clears a cached image, also write its bytes to game memory, up to this size in KiB. Default 1024. 0 never writes them (saves a little CPU time); larger values help games that show dots or noise from reused memory.",
   "batch_gpu_unmap": "Send a batch of memory unmaps to the GPU in one round trip. On by default: less waiting when games stream data. Off only if a game shows missing or corrupt data after loads.",
   "flush_idle": "Hand recorded work to the GPU as soon as it runs out, instead of at the game's own submit points. 0 off (default), 1 only between render passes, 2 also inside them. Measured 0 to 8 percent faster depending on the game; try 1 when the GPU load is low.",
   "unmap_image_writeback": "Save images the GPU wrote to game memory before that memory is unmapped, so they survive being mapped again. On by default. Off skips the wait for the GPU, if a game that unmaps memory every frame runs slowly.",

@@ -407,6 +407,16 @@
    "description": "Detect the host CPU's features for the x86 translator. Off uses a fixed list."
   },
   {
+   "key": "fill_cleared_image",
+   "tier": "allow",
+   "type": "int",
+   "default": "1024",
+   "min": "0",
+   "max": "16384",
+   "source": "hidden",
+   "description": "When a compute fill clears a cached image, also write its bytes to game memory, up to this size in KiB. Default 1024. 0 never writes them (saves a little CPU time); larger values help games that show dots or noise from reused memory."
+  },
+  {
    "key": "flush_idle",
    "tier": "allow",
    "type": "int",
@@ -471,6 +481,14 @@
    "default": "true",
    "source": "hidden",
    "description": "Read indirect draw arguments on the GPU. Off reads them on the CPU."
+  },
+  {
+   "key": "gpu_write_exact",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Reload every image a GPU fill or copy overlaps, not only those that start at its address. On by default. Off if a game loads slower or shows wrong textures after GPU copies."
   },
   {
    "key": "guarded_desc",
@@ -623,6 +641,14 @@
    "default": "true",
    "source": "hidden",
    "description": "Keep a depth image's current attachment layout when the draw's writes allow it, avoiding layout changes that end the pass."
+  },
+  {
+   "key": "keep_evicted_clear",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Remember that a depth image was cleared when it is dropped to free memory, so it comes back cleared. On by default. Off only if shadows or depth look stale after a scene change."
   },
   {
    "key": "kill_mode",
@@ -851,6 +877,14 @@
    "description": "Prefetch pipelines for queued graphics submissions."
   },
   {
+   "key": "quad_perm",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Exchange values between the four pixels of a quad as the console does (shaders that blur or compute their own gradients). On by default; needs a GPU driver with quad operations in pixel shaders. Off if a game shows wrong blocks of 2x2 pixels."
+  },
+  {
    "key": "read_ahead_kb",
    "tier": "risky",
    "type": "int",
@@ -943,6 +977,22 @@
    "default": "false",
    "source": "hidden",
    "description": "Release GPU suspend points once every earlier packet is submitted, without waiting for the host GPU, so the game's CPU can run up to a frame ahead. Fewer CPU waits; late texture downloads could land in reused memory. Unmeasured, off by default."
+  },
+  {
+   "key": "sync_wait64",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "sceKernelSyncOnAddressWait compares 64 bits, as a console does. On by default. Off compares 32 bits, if a game keeps a CPU core busy or stops responding while it waits."
+  },
+  {
+   "key": "texture_aliases",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "PS5 games: textures of different types over the same memory keep one image each instead of replacing each other at every use. On by default: less loading work. Off if a game shows an old texture in place of a new one."
   },
   {
    "key": "texture_own_extent",
@@ -1067,6 +1117,14 @@
    "default": "true",
    "source": "hidden",
    "description": "Shaders written for 32-lane waves keep correct lane masks when the GPU runs them in wider subgroups. On by default: fixes broken effects. Off restores the old masks."
+  },
+  {
+   "key": "whole_waves",
+   "tier": "allow",
+   "type": "bool",
+   "default": "true",
+   "source": "hidden",
+   "description": "Give compute shaders that read other lanes the lanes a small group leaves empty. On by default. Off if a game shows broken lighting or particles that older versions did not."
   },
   {
    "key": "write_fault_kb",
