@@ -983,9 +983,37 @@ uint32_t EmitLiveMask(EmitterState& state) {
 	return EmitWave32LocalBallot(state, EmitSubgroupBallot(state, EmitLogicalNotBool(state, helper)));
 }
 
+// The lane is the same for the whole subgroup, so a broadcast reads it. The stock Adreno compiler
+// rejects some compute pipelines with OpGroupNonUniformShuffle here ("Failed to link shaders").
+// `debug.capy.first_lane_broadcast` (read when shaders compile): 0 always shuffles, 1 broadcasts
+// only when EXEC is known to be full, 2 (default) also from a computed lane.
 uint32_t EmitReadFirstLane(ValueEmitContext& ctx, const IR::Inst& inst) {
-	const auto ballot = EmitWave32LocalBallot(ctx.state, ctx.Ballot(inst.Arg(1)));
-	const auto lane   = EmitWave32HostLane(ctx.state, ctx.FirstLane(ballot));
+	static Common::DebugFlags::CachedValue broadcast("debug.capy.first_lane_broadcast", 2);
+	auto&      state = ctx.state;
+	const auto exec  = inst.Arg(1);
+	// Only while one host subgroup is one guest wave.
+	const bool whole_subgroup =
+	    ctx.other_half == nullptr && !state.single_lane && !state.wave32_wide;
+	if (whole_subgroup && broadcast.Get() != 0 && exec.IsImmediate() && exec.U1()) {
+		const auto type   = TypeId(state, inst.Arg(0).GetType());
+		const auto value  = ctx.Arg(inst, 0);
+		const auto result = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpGroupNonUniformBroadcastFirst, type, result,
+		                          ConstantU32(state, spv::ScopeSubgroup), value);
+		return result;
+	}
+	const auto ballot = EmitWave32LocalBallot(state, ctx.Ballot(exec));
+	const auto lane   = EmitWave32HostLane(state, ctx.FirstLane(ballot));
+	if (whole_subgroup && broadcast.Get() >= 2 && g_host_features.broadcast_dynamic_id) {
+		const auto type   = TypeId(state, inst.Arg(0).GetType());
+		const auto value  = ctx.Arg(inst, 0);
+		const auto result = state.builder.AllocateId();
+		// Before SPIR-V 1.5 the lane had to be a constant.
+		state.builder.RequireVersion(0x00010500u);
+		state.builder.AddFunction(spv::OpGroupNonUniformBroadcast, type, result,
+		                          ConstantU32(state, spv::ScopeSubgroup), value, lane);
+		return result;
+	}
 	return ctx.Shuffle(inst, 0, lane);
 }
 

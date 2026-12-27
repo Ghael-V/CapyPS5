@@ -40,6 +40,8 @@ struct HostFeatures {
 	// VkPhysicalDeviceSubgroupProperties::supportedStages. The stock Adreno driver lists compute
 	// only: in its other stages each invocation runs as a one-lane wave (see EmitterState::single_lane).
 	uint32_t subgroup_stages = 0xffffffffu;
+	// subgroupBroadcastDynamicId: OpGroupNonUniformBroadcast may read a lane computed at run time.
+	bool broadcast_dynamic_id = false;
 	// Quad operations in pixel shaders: DPP quad_perm reads the helper lanes through them.
 	bool fragment_quad_operations = false;
 	// Driver quirk (driverQuirks.cpp): pixel shaders that can kill export gl_FragCoord.z as their

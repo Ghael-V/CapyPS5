@@ -417,6 +417,16 @@
    "description": "When a compute fill clears a cached image, also write its bytes to game memory, up to this size in KiB. Default 1024. 0 never writes them (saves a little CPU time); larger values help games that show dots or noise from reused memory."
   },
   {
+   "key": "first_lane_broadcast",
+   "tier": "allow",
+   "type": "int",
+   "default": "2",
+   "min": "0",
+   "max": "2",
+   "source": "hidden",
+   "description": "How compute shaders read the value of their first active lane. 2 (default) uses the GPU driver's broadcast operations; the original Qualcomm driver rejects some shaders otherwise. 1 uses them only when every lane is active, 0 never. Lower it only if lighting breaks."
+  },
+  {
    "key": "flush_idle",
    "tier": "allow",
    "type": "int",

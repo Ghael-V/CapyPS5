@@ -646,6 +646,9 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	features12.shaderStorageBufferArrayNonUniformIndexing =
 	    supported_features12.shaderStorageBufferArrayNonUniformIndexing;
 	features12.shaderOutputViewportIndex = supported_features12.shaderOutputViewportIndex;
+	features12.subgroupBroadcastDynamicId = supported_features12.subgroupBroadcastDynamicId;
+	ShaderRecompiler::g_host_features.broadcast_dynamic_id =
+	    features12.subgroupBroadcastDynamicId == VK_TRUE;
 	ShaderRecompiler::g_host_features.buffer_int64_atomics =
 	    features12.shaderBufferInt64Atomics == VK_TRUE;
 	ShaderRecompiler::g_host_features.output_layer = features12.shaderOutputLayer == VK_TRUE;

@@ -16,7 +16,7 @@
   "tso",
   "appmsg_block_receive", "audio2_advance_blocks", "avplayer_eof_events", "direct_readback", "dispatch_indirect_sanitize", "ended_wave_barrier", "equeue_trigger_order", "fetch_offset_once", "fresh_backing", "gfx7_volume_pairs", "half_border_point_edge", "htile_handover", "indirect_table_cap", "net_wait_signals", "ngs2_starved_empty", "replaced_image_budget", "select_forwarding", "sema_fifo_signal", "texture_own_extent", "trophy2_lenient_register", "unreached_image_null", "wave32_lane_word", "zero_stride_payload",
   "audio_volume_range", "avplayer_source_origin", "pad_open_once", "view_format_list",
-  "quad_perm", "keep_evicted_clear", "whole_waves", "texture_aliases", "sync_wait64", "gpu_write_exact", "fill_cleared_image"
+  "quad_perm", "keep_evicted_clear", "whole_waves", "texture_aliases", "sync_wait64", "gpu_write_exact", "fill_cleared_image", "first_lane_broadcast"
  ],
  "risky": [
   "function_table_calls", "ordered_count",
@@ -83,12 +83,14 @@
   "rp_mode": {"type": "int", "min": 0, "max": 3},
   "pix_center": {"type": "int", "min": 0, "max": 2},
   "kill_mode": {"type": "int", "min": 0, "max": 2},
+  "first_lane_broadcast": {"type": "int", "min": 0, "max": 2, "default": 2},
   "ts_scale": {"type": "int", "min": 1, "max": 8},
   "loop_budget": {"type": "int", "min": 0, "max": 4294967295, "default": 67108864},
   "loop_cap": {"type": "int", "min": 0, "max": 4294967295, "default": 65536},
   "wait_us": {"type": "int", "min": 100000, "max": 10000000, "default": 1000000}
  },
  "descriptions": {
+  "first_lane_broadcast": "How compute shaders read the value of their first active lane. 2 (default) uses the GPU driver's broadcast operations; the original Qualcomm driver rejects some shaders otherwise. 1 uses them only when every lane is active, 0 never. Lower it only if lighting breaks.",
   "quad_perm": "Exchange values between the four pixels of a quad as the console does (shaders that blur or compute their own gradients). On by default; needs a GPU driver with quad operations in pixel shaders. Off if a game shows wrong blocks of 2x2 pixels.",
   "keep_evicted_clear": "Remember that a depth image was cleared when it is dropped to free memory, so it comes back cleared. On by default. Off only if shadows or depth look stale after a scene change.",
   "whole_waves": "Give compute shaders that read other lanes the lanes a small group leaves empty. On by default. Off if a game shows broken lighting or particles that older versions did not.",
